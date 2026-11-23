@@ -16,7 +16,7 @@
 
 ### 主页看板
 - 📈 **国家队 ETF 总份额变化曲线** — 叠加沪深300、中证500、中证1000 价格走势
-- 📋 **持仓明细表格** — 日/周/月/季/年份额变化百分比、国家队占比、份额变化、新进标记
+- 📋 **持仓明细表格** — 日/周/月/季/年份额变化百分比、阶段涨跌幅、国家队占比、持仓变化、新进标记
 - 🔄 支持 1 月 / 3 月 / 1 年时间范围切换
 - 🔢 表头可排序，点击行跳转详情
 
@@ -195,6 +195,37 @@ python holder_collector.py
 | `etf_daily_price` | 每日 OHLCV 价格 |
 | `etf_holder` | 十大持有人 (按报告期存储) |
 | `nt_etf_list` | 国家队持仓汇总 |
+
+## ⚡ 性能优化
+
+### 优化前的问题
+
+- **SQL N+1**：`/api/overview/table` 对每只 ETF 循环查询最新份额、5 个周期基期份额、区间起点、国家队汇总、上期持有额、价格（34 只 × 约 10 条 ≈ 340 次数据库往返），单次请求约 **3.9 秒**。
+- **无任何缓存**：接口不返回 `ETag` / `Cache-Control`，每次刷新、浏览器前进/后退都会重新请求并读库。
+
+### 优化措施
+
+| 措施 | 实现 | 位置 |
+|---|---|---|
+| 查询合并 | 表格接口 340 次往返 → **5 条 SQL**（份额/基期/区间起点 1 条、价格 1 条、国家队汇总 1 条、上期持有额 1 条、最新交易日 1 条），聚合计算在 Python 内完成 | `app.py` `api_overview_table` |
+| 连接池 | `psycopg2.pool.ThreadedConnectionPool(1, 5)`，请求借还连接，避免每次建连 | `app.py` `get_db()` / `release_db()` |
+| HTTP 缓存 | 两个概览接口统一走 `cached_json()`：内容哈希生成 `ETag`，`Cache-Control: public, max-age=60`，`If-None-Match` 命中返回 **304** | `app.py` `cached_json()` |
+| 前端会话缓存 | 按 `days` 将图表/表格响应写入 `sessionStorage`（TTL 60s），先渲染缓存再后台刷新（stale-while-revalidate），页面回退/前进时首屏 0 等待 | `static/js/main.js` `cacheGet/cacheSet` |
+
+### 实测效果
+
+| 指标 | 优化前 | 优化后 |
+|---|---|---|
+| `/api/overview/table` | 3890 ms | **99 ~ 160 ms**（冷启动首个请求约 2.5s） |
+| `/api/overview/chart` | 330 ms | 180 ms |
+| 60 秒内重复刷新 | 每次读库 | 命中浏览器缓存，0 请求 |
+| 浏览器前进 / 后退 | 重新请求 + 读库 | 缓存 / bfcache 直出 |
+
+### 使用与调试
+
+- 缓存时长：后端 `CACHE_MAX_AGE`（`app.py`）与前端 `CACHE_TTL`（`main.js`）需保持**一致**，默认 60 秒。份额数据本身 T+1，60 秒缓存不影响时效性。
+- 运行 `daily_collector.py` 后想立即看到新数据：等待 60 秒缓存过期，或使用 `Ctrl + F5` 强制刷新绕过 HTTP 缓存。
+- 多进程部署（如 gunicorn）时每个进程各自维护一个连接池（1~5 条连接），缓存位于浏览器端，无需进程间共享。
 
 ## 📜 License
 

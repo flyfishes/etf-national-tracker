@@ -108,3 +108,49 @@ FROM nt_etf_list n
 GROUP BY n.ts_code, n.name;
 
 COMMENT ON VIEW v_nt_etf_summary IS '按 ETF 汇总的国家队持仓视图';
+
+-- ============================================================
+-- 6. 任务配置表 (任务管理页)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS task_config (
+    task_key     VARCHAR(20) PRIMARY KEY,            -- daily / holder
+    task_name    VARCHAR(100) NOT NULL,              -- 任务显示名称
+    enabled      BOOLEAN NOT NULL DEFAULT TRUE,      -- 是否自动调度
+    run_time     TIME NOT NULL DEFAULT '19:00',      -- 每天执行时间
+    window_start INTEGER,                             -- holder 执行窗口起始天数
+    window_end   INTEGER,                             -- holder 执行窗口结束天数
+    updated_at   TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE task_config IS '数据采集任务配置';
+COMMENT ON COLUMN task_config.window_start IS '报告期截止日之后第 n 天开始执行 (仅 holder)';
+COMMENT ON COLUMN task_config.window_end IS '报告期截止日之后第 m 天结束执行 (仅 holder)';
+
+-- ============================================================
+-- 7. 任务运行记录表
+-- ============================================================
+CREATE TABLE IF NOT EXISTS task_run (
+    id          BIGSERIAL PRIMARY KEY,
+    task_key    VARCHAR(20) NOT NULL,
+    "trigger"   VARCHAR(20) NOT NULL,                -- manual / scheduled
+    params      TEXT,                                 -- 运行参数 (如 daily 的日期)
+    command     TEXT,                                 -- 实际执行的命令
+    status      VARCHAR(20) NOT NULL,                 -- running / success / failed
+    exit_code   INTEGER,
+    output      TEXT,                                 -- 合并后的 stdout/stderr
+    started_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMP
+);
+
+COMMENT ON TABLE task_run IS '数据采集任务运行记录';
+COMMENT ON COLUMN task_run."trigger" IS '触发方式: manual / scheduled';
+COMMENT ON COLUMN task_run.status IS '运行状态: running / success / failed';
+
+CREATE INDEX IF NOT EXISTS idx_task_run_key_id ON task_run (task_key, id DESC);
+
+-- 默认任务配置 (不存在才插入)
+INSERT INTO task_config (task_key, task_name, enabled, run_time, window_start, window_end)
+VALUES
+    ('daily',  '每日数据采集',     TRUE, '19:00', NULL, NULL),
+    ('holder', '半年报/年报采集', TRUE, '20:00', 1, 60)
+ON CONFLICT (task_key) DO NOTHING;

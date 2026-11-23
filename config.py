@@ -3,16 +3,21 @@ ETF 国家队量化看板 — 配置文件
 数据库连接通过环境变量配置, 也可直接修改下方默认值。
 """
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ============================================================
 # PostgreSQL 连接配置
 # ============================================================
 DB_CONFIG = {
-    "host": os.getenv("ETF_DB_HOST", "localhost"),
+    "host": os.getenv("ETF_DB_HOST", "127.0.0.1"),
     "port": int(os.getenv("ETF_DB_PORT", "5432")),
     "database": os.getenv("ETF_DB_NAME", "etf_dashboard"),
-    "user": os.getenv("ETF_DB_USER", "postgres"),
-    "password": os.getenv("ETF_DB_PASSWORD", ""),
+    "user": os.getenv("ETF_DB_USER", "etf_user"),
+    "password": os.getenv("ETF_DB_PASSWORD", "passwd"),
+    'sslmode': os.getenv("SSLMODE", None),
+    'sslrootcert': os.getenv("SSLROOTCERT", None),
 }
 
 # ============================================================
@@ -29,8 +34,14 @@ NT_KEYWORDS = [
 INDEX_ETFS = {
     "510300": "沪深300ETF",
     "510500": "中证500ETF",
+    "588080": "科创50ETF易方达",
     "512100": "中证1000ETF南方",  # 中证1000
 }
+
+# ============================================================
+# 基金详情外链 (详情页基金名称超链接, {code} 自动替换为基金代码)
+# ============================================================
+STOCK_LINK = "https://fund.eastmoney.com/{code}.html"
 
 # ============================================================
 # 数据回溯天数 (初始化时)

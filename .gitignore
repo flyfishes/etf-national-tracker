@@ -37,3 +37,4 @@ sina_debug.html
 # Environment Variables
 .env
 .env.local
+ssl-db/

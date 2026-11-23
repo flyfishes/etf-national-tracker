@@ -2,20 +2,45 @@
 ETF 国家队量化看板 — Flask 后端 API
 启动: python app.py
 """
-import os, sys, json
+import os, sys, json, hashlib
 from datetime import datetime, timedelta
 from decimal import Decimal
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, make_response
 import psycopg2
 import psycopg2.extras
+from psycopg2 import pool as pg_pool
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import DB_CONFIG, INDEX_ETFS, FLASK_HOST, FLASK_PORT, FLASK_DEBUG
+from config import DB_CONFIG, INDEX_ETFS, STOCK_LINK, FLASK_HOST, FLASK_PORT, FLASK_DEBUG
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
+CACHE_MAX_AGE = 60  # 秒; 份额数据 T+1, 60 秒缓存无时效风险
+
+_pool = None
+
 def get_db():
-    return psycopg2.connect(**DB_CONFIG)
+    global _pool
+    if _pool is None:
+        _pool = pg_pool.ThreadedConnectionPool(1, 5, **DB_CONFIG)
+    return _pool.getconn()
+
+def release_db(conn):
+    _pool.putconn(conn)
+
+def cached_json(payload, max_age=CACHE_MAX_AGE):
+    """输出 JSON 并附带 ETag / Cache-Control, 命中 ETag 时返回 304"""
+    body = json.dumps(payload, cls=DecimalEncoder, ensure_ascii=False)
+    etag = 'W/"%s"' % hashlib.md5(body.encode("utf-8")).hexdigest()
+    if request.headers.get("If-None-Match") == etag:
+        resp = make_response("", 304)
+    else:
+        resp = make_response(body)
+        resp.mimetype = "application/json"
+    resp.headers["ETag"] = etag
+    resp.headers["Cache-Control"] = f"public, max-age={max_age}"
+    return resp
+
 
 class DecimalEncoder(json.JSONEncoder):
     def default(self, o):
@@ -77,94 +102,145 @@ def api_overview_chart():
                 "data": [{"date": r[0].isoformat(), "close": float(r[1])} for r in cur.fetchall()]
             }
 
-        return jsonify({"share_total": share_data, "index_prices": index_prices})
+        return cached_json({"share_total": share_data, "index_prices": index_prices})
     finally:
-        conn.close()
+        release_db(conn)
 
 # ─── API: 主页表格数据 ───
 @app.route("/api/overview/table")
 def api_overview_table():
+    days = int(request.args.get("days", 365))
     conn = get_db()
     cur = conn.cursor()
     try:
-        # 获取所有国家队 ETF
-        cur.execute("SELECT DISTINCT ts_code, name FROM nt_etf_list ORDER BY ts_code")
-        etfs = cur.fetchall()
-
-        # 获取最新交易日
         cur.execute("SELECT MAX(trade_date) FROM etf_daily_share")
-        latest_date_row = cur.fetchone()
-        if not latest_date_row or not latest_date_row[0]:
-            return jsonify([])
-        latest_date = latest_date_row[0]
+        latest_date = cur.fetchone()[0]
+        if not latest_date:
+            return cached_json({"data": [], "latest_share_date": None})
+
+        since = (datetime.now() - timedelta(days=days)).date()
+
+        # 1) 最新份额 + 各周期基期份额 + 区间起点 (单条 SQL)
+        cur.execute("""
+            SELECT
+                e.ts_code, e.name, ls.total_share,
+                (SELECT s.total_share FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1),
+                (SELECT s.total_share FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1),
+                (SELECT s.total_share FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1),
+                (SELECT s.total_share FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1),
+                (SELECT s.total_share FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1),
+                (SELECT s.trade_date FROM etf_daily_share s
+                 WHERE s.ts_code = e.ts_code AND s.trade_date <= %s
+                 ORDER BY s.trade_date DESC LIMIT 1)
+            FROM (SELECT DISTINCT ts_code, name FROM nt_etf_list) e
+            LEFT JOIN etf_daily_share ls
+                ON ls.ts_code = e.ts_code AND ls.trade_date = %s
+            ORDER BY e.ts_code
+        """, (
+            latest_date - timedelta(days=1),
+            latest_date - timedelta(days=7),
+            latest_date - timedelta(days=30),
+            latest_date - timedelta(days=90),
+            latest_date - timedelta(days=365),
+            since,
+            latest_date,
+        ))
+        share_rows = cur.fetchall()
+
+        # 2) 区间涨跌幅所需收盘价 (单条 SQL)
+        cur.execute("""
+            SELECT
+                e.ts_code,
+                (SELECT p.close FROM etf_daily_price p
+                 WHERE p.ts_code = e.ts_code ORDER BY p.trade_date DESC LIMIT 1),
+                (SELECT p.close FROM etf_daily_price p
+                 WHERE p.ts_code = e.ts_code AND p.trade_date <= %s
+                 ORDER BY p.trade_date DESC LIMIT 1)
+            FROM (SELECT DISTINCT ts_code FROM nt_etf_list) e
+        """, (since,))
+        price_map = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+
+        # 3) 国家队持仓汇总 (单条 SQL)
+        cur.execute("""
+            SELECT ts_code,
+                   COALESCE(SUM(latest_hold_ratio), 0),
+                   COALESCE(SUM(latest_hold_amount), 0),
+                   MAX(latest_report_date), MAX(prev_report_date),
+                   BOOL_OR(is_new_entry)
+            FROM nt_etf_list GROUP BY ts_code
+        """)
+        nt_map = {r[0]: r for r in cur.fetchall()}
+
+        # 4) 上期国家队持有额 (单条 SQL)
+        cur.execute("""
+            SELECT n.ts_code, COALESCE(SUM(h.hold_amount), 0)
+            FROM (SELECT ts_code, MAX(prev_report_date) AS prev
+                  FROM nt_etf_list GROUP BY ts_code) n
+            JOIN etf_holder h
+              ON h.ts_code = n.ts_code AND h.report_date = n.prev AND h.is_nt = TRUE
+            GROUP BY n.ts_code
+        """)
+        prev_amt_map = {r[0]: float(r[1]) for r in cur.fetchall()}
 
         results = []
-        for code, name in etfs:
-            row = {"ts_code": code, "name": name}
-
-            # 最新份额
-            cur.execute("SELECT total_share FROM etf_daily_share WHERE ts_code=%s AND trade_date=%s", (code, latest_date))
-            r = cur.fetchone()
-            if not r:
-                latest_share = None
-                row["latest_share"] = None
-            else:
-                latest_share = float(r[0])
-                row["latest_share"] = latest_share
-
-            # 各周期份额变化
-            for label, days in [("1d", 1), ("1w", 7), ("1m", 30), ("3m", 90), ("1y", 365)]:
-                target = latest_date - timedelta(days=days)
-                cur.execute("""
-                    SELECT total_share FROM etf_daily_share
-                    WHERE ts_code=%s AND trade_date <= %s ORDER BY trade_date DESC LIMIT 1
-                """, (code, target))
-                pr = cur.fetchone()
-                if pr and float(pr[0]) > 0 and latest_share is not None:
-                    row[f"share_chg_{label}"] = round((latest_share - float(pr[0])) / float(pr[0]) * 100, 4)
+        for code, name, latest_share, s1d, s1w, s1m, s3m, s1y, range_start in share_rows:
+            latest_share = float(latest_share) if latest_share is not None else None
+            row = {"ts_code": code, "name": name, "latest_share": latest_share}
+            for label, base in (("1d", s1d), ("1w", s1w), ("1m", s1m), ("3m", s3m), ("1y", s1y)):
+                base = float(base) if base is not None else None
+                if base and base > 0 and latest_share is not None:
+                    row[f"share_chg_{label}"] = round((latest_share - base) / base * 100, 4)
                 else:
                     row[f"share_chg_{label}"] = None
 
-            # 国家队持仓汇总
-            cur.execute("""
-                SELECT COALESCE(SUM(latest_hold_ratio), 0),
-                       COALESCE(SUM(latest_hold_amount), 0),
-                       MAX(latest_report_date), MAX(prev_report_date),
-                       BOOL_OR(is_new_entry)
-                FROM nt_etf_list WHERE ts_code = %s
-            """, (code,))
-            nr = cur.fetchone()
-            row["nt_hold_ratio"] = float(nr[0]) if nr[0] else 0
-            latest_nt_amount = float(nr[1]) if nr[1] else 0
-            latest_report = nr[2]
-            prev_report = nr[3]
-            row["nt_is_new"] = bool(nr[4]) if nr[4] else False
-            row["latest_report_date"] = latest_report.isoformat() if latest_report else None
-            row["prev_report_date"] = prev_report.isoformat() if prev_report else None
+            row["range_start"] = range_start.isoformat() if range_start else None
+            row["range_end"] = latest_date.isoformat()
 
-            # 用份额计算持仓变化: 查询上期国家队总持有份额
-            if prev_report and latest_nt_amount > 0:
-                cur.execute("""
-                    SELECT COALESCE(SUM(hold_amount), 0) FROM etf_holder
-                    WHERE ts_code = %s AND report_date = %s AND is_nt = TRUE
-                """, (code, prev_report))
-                prev_amt_row = cur.fetchone()
-                prev_nt_amount = float(prev_amt_row[0]) if prev_amt_row and prev_amt_row[0] else 0
-                if prev_nt_amount > 0:
-                    row["nt_hold_change"] = round((latest_nt_amount - prev_nt_amount) / prev_nt_amount * 100, 2)
-                else:
-                    row["nt_hold_change"] = None
+            nr = nt_map.get(code)
+            nt_amount = 0.0
+            if nr:
+                row["nt_hold_ratio"] = float(nr[1]) if nr[1] else 0
+                nt_amount = float(nr[2]) if nr[2] else 0
+                prev_report = nr[4]
+                row["nt_is_new"] = bool(nr[5]) if nr[5] else False
+                row["latest_report_date"] = nr[3].isoformat() if nr[3] else None
+                row["prev_report_date"] = prev_report.isoformat() if prev_report else None
+            else:
+                row["nt_hold_ratio"] = 0
+                row["nt_is_new"] = False
+                row["latest_report_date"] = None
+                row["prev_report_date"] = None
+
+            prev_nt_amount = prev_amt_map.get(code)
+            if nt_amount > 0 and prev_nt_amount:
+                row["nt_hold_change"] = round((nt_amount - prev_nt_amount) / prev_nt_amount * 100, 2)
             else:
                 row["nt_hold_change"] = None
 
+            close_now, close_base = price_map.get(code, (None, None))
+            row["price_chg_period"] = None
+            if close_now and close_base and float(close_base) > 0:
+                row["price_chg_period"] = round(
+                    (float(close_now) - float(close_base)) / float(close_base) * 100, 2)
+
             results.append(row)
 
-        return jsonify({
+        return cached_json({
             "data": results,
-            "latest_share_date": latest_date.isoformat() if latest_date else None,
+            "latest_share_date": latest_date.isoformat(),
         })
     finally:
-        conn.close()
+        release_db(conn)
 
 # ─── API: ETF 详情 ───
 @app.route("/api/detail/<ts_code>")
@@ -234,9 +310,14 @@ def api_detail(ts_code):
             "holders_latest": holders_latest, "holders_prev": holders_prev,
             "latest_report_date": report_dates[0].isoformat() if report_dates else None,
             "prev_report_date": report_dates[1].isoformat() if len(report_dates) > 1 else None,
+            "stock_link": STOCK_LINK.format(code=ts_code),
         })
     finally:
-        conn.close()
+        release_db(conn)
+
+# ─── 任务管理 (放在末尾注册, 避免循环 import) ───
+from admin_tasks import register_admin
+register_admin(app, get_db, release_db)
 
 if __name__ == "__main__":
     app.run(host=FLASK_HOST, port=FLASK_PORT, debug=FLASK_DEBUG)

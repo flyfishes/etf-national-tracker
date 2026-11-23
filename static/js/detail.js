@@ -44,7 +44,19 @@
                 return;
             }
             cachedData = data;
-            document.getElementById('etfName').textContent = data.info.name;
+            const nameEl = document.getElementById('etfName');
+            if (data.stock_link) {
+                const link = document.createElement('a');
+                link.href = data.stock_link;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.title = '查看基金详情';
+                link.textContent = data.info.name;
+                nameEl.textContent = '';
+                nameEl.appendChild(link);
+            } else {
+                nameEl.textContent = data.info.name;
+            }
             document.title = `${tsCode} ${data.info.name} — ETF 详情`;
             renderChart(data);
             renderHolders(data);

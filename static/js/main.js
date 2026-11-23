@@ -7,6 +7,28 @@
     let chartInstance = null;
     let tableData = [];
     let currentSort = { key: 'nt_hold_ratio', dir: 'desc' };
+    let currentDays = 365;
+
+    // 与后端 Cache-Control 保持一致的会话级缓存 (stale-while-revalidate)
+    const CACHE_TTL = 60 * 1000;
+
+    function cacheGet(key) {
+        try {
+            const raw = sessionStorage.getItem(key);
+            if (!raw) return null;
+            const obj = JSON.parse(raw);
+            if (!obj || Date.now() - obj.t > CACHE_TTL) return null;
+            return obj.v;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function cacheSet(key, value) {
+        try {
+            sessionStorage.setItem(key, JSON.stringify({ t: Date.now(), v: value }));
+        } catch (e) { /* 存储不可用时忽略 */ }
+    }
 
     // ─── Init ───
     document.addEventListener('DOMContentLoaded', () => {
@@ -23,7 +45,9 @@
             btn.addEventListener('click', () => {
                 document.querySelectorAll('.time-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
-                loadChartData(parseInt(btn.dataset.days));
+                currentDays = parseInt(btn.dataset.days);
+                loadChartData(currentDays);
+                loadTableData(currentDays);
             });
         });
     }
@@ -38,9 +62,13 @@
 
     // ─── Load Chart Data ───
     async function loadChartData(days) {
+        const key = `etf_chart_${days}`;
+        const cached = cacheGet(key);
+        if (cached) renderChart(cached);
         try {
             const res = await fetch(`/api/overview/chart?days=${days}`);
             const data = await res.json();
+            cacheSet(key, data);
             renderChart(data);
         } catch (e) {
             console.error('Chart load error:', e);
@@ -60,6 +88,7 @@
             smooth: true,
             showSymbol: false,
             lineStyle: { width: 2.5, color: '#6366f1' },
+            itemStyle: { color: '#6366f1' },
             areaStyle: {
                 color: {
                     type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
@@ -72,15 +101,15 @@
             z: 10,
         }];
 
-        const colors = ['#06b6d4', '#f59e0b', '#ec4899'];
+        const colors = ['#06b6d4', '#f59e0b', '#ec4899', '#a3e635'];
         let ci = 0;
-        const legendData = ['国家队ETF总份额(亿份)'];
+        const legendData = [{ name: '国家队ETF总份额(亿份)', textStyle: { color: '#6366f1' } }];
 
         for (const [code, info] of Object.entries(data.index_prices)) {
             const c = colors[ci++ % colors.length];
             const priceDates = info.data.map(d => d.date);
             const priceValues = info.data.map(d => d.close);
-            legendData.push(info.name);
+            legendData.push({ name: info.name, textStyle: { color: c } });
             series.push({
                 name: info.name,
                 type: 'line',
@@ -89,6 +118,7 @@
                 smooth: true,
                 showSymbol: false,
                 lineStyle: { width: 1.8, color: c },
+                itemStyle: { color: c },
                 z: 5,
             });
         }
@@ -141,22 +171,32 @@
     }
 
     // ─── Load Table ───
-    async function loadTableData() {
+    async function loadTableData(days = currentDays) {
+        const key = `etf_table_${days}`;
+        const cached = cacheGet(key);
+        if (cached) applyTableData(cached);
         try {
-            const res = await fetch('/api/overview/table');
+            const res = await fetch(`/api/overview/table?days=${days}`);
             const json = await res.json();
-            tableData = json.data || json;
-            const shareDate = json.latest_share_date || '-';
-            document.getElementById('shareUpdateDate').innerHTML =
-                `📅 份额数据更新至: <span class="date-value">${shareDate}</span>`;
-            document.getElementById('lastUpdate').textContent =
-                `共 ${tableData.length} 只国家队持仓 ETF`;
-            document.getElementById('etfCount').textContent = `${tableData.length} 只`;
-            sortAndRender();
+            cacheSet(key, json);
+            applyTableData(json);
         } catch (e) {
-            document.getElementById('etfTableBody').innerHTML =
-                '<tr><td colspan="11" class="no-data">数据加载失败, 请检查后端服务</td></tr>';
+            if (!cached) {
+                document.getElementById('etfTableBody').innerHTML =
+                    '<tr><td colspan="12" class="no-data">数据加载失败, 请检查后端服务</td></tr>';
+            }
         }
+    }
+
+    function applyTableData(json) {
+        tableData = json.data || json;
+        const shareDate = json.latest_share_date || '-';
+        document.getElementById('shareUpdateDate').innerHTML =
+            `📅 份额数据更新至: <span class="date-value">${shareDate}</span>`;
+        document.getElementById('lastUpdate').textContent =
+            `共 ${tableData.length} 只国家队持仓 ETF`;
+        document.getElementById('etfCount').textContent = `${tableData.length} 只`;
+        sortAndRender();
     }
 
     // ─── Table Sort ───
@@ -195,7 +235,7 @@
     function renderTable() {
         const tbody = document.getElementById('etfTableBody');
         if (!tableData.length) {
-            tbody.innerHTML = '<tr><td colspan="11" class="no-data">暂无数据</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="12" class="no-data">暂无数据</td></tr>';
             return;
         }
 
@@ -212,8 +252,9 @@
                 ${chgCell(row.share_chg_1y)}
                 <td><span class="badge badge-nt">${(row.nt_hold_ratio || 0).toFixed(2)}%</span></td>
                 <td>${ntChangeCell(row)}</td>
+                ${chgCell(row.price_chg_period)}
                 <td style="font-size:0.75rem;color:var(--text-muted)">
-                    ${row.latest_report_date || '-'}<br>${row.prev_report_date || '-'}
+                    ${row.range_start || '-'}<br>${row.range_end || '-'}
                 </td>
             </tr>`;
         }).join('');

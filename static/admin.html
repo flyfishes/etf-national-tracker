@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>任务管理 — ETF 国家队量化看板</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div class="app-container">
+    <a href="/" class="back-btn">← 返回看板</a>
+
+    <header class="header">
+        <div class="header-title">
+            <span class="icon">⚙️</span>
+            <div>
+                <h1>任务管理</h1>
+                <span class="header-subtitle">数据采集任务的自动调度、手动执行与运行日志</span>
+            </div>
+        </div>
+        <div class="header-meta">
+            <span class="status-dot"></span>
+            <span id="overviewHint">加载中...</span>
+        </div>
+    </header>
+
+    <!-- 数据库状态 -->
+    <section class="card">
+        <div class="card-header">
+            <div class="card-title"><span class="emoji">🗄️</span>数据库状态</div>
+        </div>
+        <div class="db-status">
+            <div class="db-item">
+                <span class="db-label">行情最新日期</span>
+                <span class="db-value" id="priceDate">-</span>
+            </div>
+            <div class="db-item">
+                <span class="db-label">份额最新日期</span>
+                <span class="db-value" id="shareDate">-</span>
+            </div>
+            <div class="db-item">
+                <span class="db-label">年报/半年报最新报告期</span>
+                <span class="db-value" id="reportDate">-</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- 任务配置 -->
+    <div class="task-grid">
+        <!-- 每日采集 -->
+        <section class="card task-card" data-task="daily">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">📥</span>
+                    <span data-role="task-name">每日数据采集</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <div class="form-grid">
+                <div class="form-field">
+                    <label>自动执行</label>
+                    <div class="switch-row">
+                        <label class="switch">
+                            <input type="checkbox" data-field="enabled">
+                            <span class="switch-slider"></span>
+                        </label>
+                        <span class="switch-label" data-role="enabled-text">已关闭</span>
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="dailyRunTime">每天执行时间</label>
+                    <input type="time" id="dailyRunTime" data-field="run_time">
+                </div>
+            </div>
+
+            <div class="task-footer">
+                <button class="btn btn-primary" data-save="daily">保存配置</button>
+                <span class="form-msg" data-msg="daily"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <div class="form-field">
+                    <label for="dailyDate">手动执行日期</label>
+                    <input type="text" id="dailyDate" data-field="run_date" maxlength="8"
+                           placeholder="YYYYMMDD，留空=当天">
+                </div>
+                <button class="btn" data-run="daily">立即执行</button>
+                <span class="form-msg" data-msg="daily-run"></span>
+            </div>
+        </section>
+
+        <!-- 持有人采集 -->
+        <section class="card task-card" data-task="holder">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">👥</span>
+                    <span data-role="task-name">半年报/年报采集</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <div class="form-grid">
+                <div class="form-field">
+                    <label>自动执行</label>
+                    <div class="switch-row">
+                        <label class="switch">
+                            <input type="checkbox" data-field="enabled">
+                            <span class="switch-slider"></span>
+                        </label>
+                        <span class="switch-label" data-role="enabled-text">已关闭</span>
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="holderRunTime">每天执行时间</label>
+                    <input type="time" id="holderRunTime" data-field="run_time">
+                </div>
+                <div class="form-field">
+                    <label for="holderWindowStart">窗口起始 (第 n 天)</label>
+                    <input type="number" id="holderWindowStart" data-field="window_start" min="0" max="366">
+                </div>
+                <div class="form-field">
+                    <label for="holderWindowEnd">窗口结束 (第 m 天)</label>
+                    <input type="number" id="holderWindowEnd" data-field="window_end" min="0" max="366">
+                </div>
+            </div>
+            <p class="form-hint">报告期截止日（6/30、12/31）之后的第 n~m 天之间，每天执行一次。</p>
+
+            <div class="task-footer">
+                <button class="btn btn-primary" data-save="holder">保存配置</button>
+                <span class="form-msg" data-msg="holder"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <button class="btn" data-run="holder">立即执行</button>
+                <span class="form-msg" data-msg="holder-run"></span>
+            </div>
+        </section>
+    </div>
+
+    <!-- 运行日志 -->
+    <section class="card">
+        <div class="card-header">
+            <div class="card-title"><span class="emoji">🧾</span>执行日志</div>
+            <div class="header-meta"><span id="runCount">-</span></div>
+        </div>
+        <div class="table-wrapper">
+            <table class="runs-table">
+                <thead>
+                    <tr>
+                        <th>任务</th>
+                        <th>触发方式</th>
+                        <th>参数</th>
+                        <th>状态</th>
+                        <th>开始时间</th>
+                        <th>结束时间</th>
+                        <th>耗时</th>
+                    </tr>
+                </thead>
+                <tbody id="runsBody">
+                    <tr><td colspan="7" class="no-data">加载中...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+<script src="/js/admin.js"></script>
+</body>
+</html>
