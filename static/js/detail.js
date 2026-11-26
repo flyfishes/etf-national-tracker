@@ -89,7 +89,10 @@
                 textStyle: { color: '#f1f5f9', fontSize: 12 },
             },
             legend: {
-                data: ['收盘价', '总份额(亿份)'],
+                data: [
+                    { name: '收盘价', textStyle: { color: '#06b6d4' } },
+                    { name: '总份额(亿份)', textStyle: { color: '#8b5cf6' } },
+                ],
                 top: 4,
                 textStyle: { color: '#94a3b8', fontSize: 11 },
                 icon: 'roundRect', itemWidth: 14, itemHeight: 3,
@@ -123,12 +126,14 @@
                     name: '收盘价', type: 'line', yAxisIndex: 0,
                     data: alignedPrices, smooth: true, showSymbol: false,
                     lineStyle: { width: 2, color: '#06b6d4' },
+                    itemStyle: { color: '#06b6d4' },
                     z: 10,
                 },
                 {
                     name: '总份额(亿份)', type: 'line', yAxisIndex: 1,
                     data: alignedShares, smooth: true, showSymbol: false,
                     lineStyle: { width: 2, color: '#8b5cf6' },
+                    itemStyle: { color: '#8b5cf6' },
                     areaStyle: {
                         color: {
                             type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
