@@ -486,5 +486,10 @@ def api_valuation_index(index_code):
 from admin_tasks import register_admin
 register_admin(app, get_db, release_db)
 
+# ─── ETF 资金流看板 (独立 Blueprint, /flow) ───
+from flow_api import register_flow
+register_flow(app, get_db, release_db, cached_json)
+
+
 if __name__ == "__main__":
     app.run(host=FLASK_HOST, port=FLASK_PORT, debug=FLASK_DEBUG)

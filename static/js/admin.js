@@ -4,7 +4,7 @@
 (function () {
     'use strict';
 
-    const TASK_NAMES = { daily: '每日数据采集', holder: '半年报/年报采集', valuation: '估值数据采集', nt_list: '国家队ETF名单更新' };
+    const TASK_NAMES = { daily: '每日数据采集', holder: '半年报/年报采集', valuation: '估值数据采集', nt_list: '国家队ETF名单更新', flow_daily: 'ETF资金流每日采集', flow_init: 'ETF资金流初始化回填' };
     const expanded = new Set();       // 展开中的运行记录 id
     const outputCache = new Map();    // 已加载的完整输出
     let pollTimer = null;
@@ -81,9 +81,12 @@
         const card = cardEl(task.task_key);
         if (!card) return;
         const enabledEl = card.querySelector('[data-field="enabled"]');
-        enabledEl.checked = !!task.enabled;
-        card.querySelector('[data-field="run_time"]').value = task.run_time || '';
-        card.querySelector('[data-role="enabled-text"]').textContent = task.enabled ? '已开启' : '已关闭';
+        if (enabledEl) {
+            enabledEl.checked = !!task.enabled;
+            card.querySelector('[data-role="enabled-text"]').textContent = task.enabled ? '已开启' : '已关闭';
+        }
+        const runTimeEl = card.querySelector('[data-field="run_time"]');
+        if (runTimeEl) runTimeEl.value = task.run_time || '';
 
         const nameEl = card.querySelector('[data-role="task-name"]');
         if (nameEl && task.task_name) nameEl.textContent = task.task_name;
@@ -128,10 +131,12 @@
             card.addEventListener('change', markDirty);
 
             const enabledEl = card.querySelector('[data-field="enabled"]');
-            enabledEl.addEventListener('change', () => {
-                card.querySelector('[data-role="enabled-text"]').textContent =
-                    enabledEl.checked ? '已开启' : '已关闭';
-            });
+            if (enabledEl) {
+                enabledEl.addEventListener('change', () => {
+                    card.querySelector('[data-role="enabled-text"]').textContent =
+                        enabledEl.checked ? '已开启' : '已关闭';
+                });
+            }
         });
 
         document.getElementById('runsBody').addEventListener('click', onRunRowClick);

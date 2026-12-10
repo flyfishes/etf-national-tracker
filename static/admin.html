@@ -222,6 +222,71 @@
                 <span class="form-msg" data-msg="nt_list-run"></span>
             </div>
         </section>
+
+        <!-- ETF 资金流每日采集 -->
+        <section class="card task-card" data-task="flow_daily">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">💧</span>
+                    <span data-role="task-name">ETF资金流每日采集</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <div class="form-grid">
+                <div class="form-field">
+                    <label>自动执行</label>
+                    <div class="switch-row">
+                        <label class="switch">
+                            <input type="checkbox" data-field="enabled">
+                            <span class="switch-slider"></span>
+                        </label>
+                        <span class="switch-label" data-role="enabled-text">已关闭</span>
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="flowDailyRunTime">每天执行时间</label>
+                    <input type="time" id="flowDailyRunTime" data-field="run_time">
+                </div>
+            </div>
+            <p class="form-hint">采集全市场 ETF 的份额快照与收盘行情，并补全新上市 ETF 的基础信息（资金流看板 /flow 使用）。</p>
+
+            <div class="task-footer">
+                <button class="btn btn-primary" data-save="flow_daily">保存配置</button>
+                <span class="form-msg" data-msg="flow_daily"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <button class="btn" data-run="flow_daily">立即执行</button>
+                <span class="form-msg" data-msg="flow_daily-run"></span>
+            </div>
+        </section>
+
+        <!-- ETF 资金流初始化回填 -->
+        <section class="card task-card" data-task="flow_init">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">🗂️</span>
+                    <span data-role="task-name">ETF资金流初始化回填</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <p class="form-hint">回填上交所 ETF 近 3 年历史份额并抓取基金元数据（约 750 个交易日请求，耗时较长），仅需手动执行一次。</p>
+
+            <div class="task-footer">
+                <span class="form-msg" data-msg="flow_init"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <button class="btn" data-run="flow_init">立即执行</button>
+                <span class="form-msg" data-msg="flow_init-run"></span>
+            </div>
+        </section>
     </div>
 
     <!-- 运行日志 -->

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ETF 资金流看板</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="/flow/flow.css">
+</head>
+<body>
+<div class="flow-app">
+    <header class="flow-header">
+        <div class="brand">
+            <span class="logo">◈</span>
+            <div>
+                <h1>ETF 资金流看板</h1>
+                <p class="sub">全市场 ETF 份额变动与资金流向 · 估算口径</p>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="search-box">
+                <input id="searchInput" type="text" placeholder="搜索代码 / 名称" autocomplete="off">
+                <div id="searchResults" class="search-results hidden"></div>
+            </div>
+            <label class="t0-switch" title="关闭后将排除跨境/商品/债券等 T+0 ETF">
+                <input id="t0Toggle" type="checkbox" checked>
+                <span>含 T+0</span>
+            </label>
+            <span class="date-chip" id="asOfDate">-</span>
+            <a class="back-link" href="/">国家队看板 →</a>
+        </div>
+    </header>
+
+    <nav class="flow-tabs">
+        <button class="tab active" data-tab="overview">总览</button>
+        <button class="tab" data-tab="alerts">六档预警</button>
+        <button class="tab" data-tab="benchmark">基准查询</button>
+    </nav>
+
+    <!-- 总览 -->
+    <section id="tab-overview" class="tab-pane active">
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="two-col">
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>今日净流入榜</h2>
+                    <span class="hint">Δ份额 × 最新价</span>
+                </div>
+                <div class="table-wrap"><table id="inflowTable"></table></div>
+            </div>
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>今日净流出榜</h2>
+                    <span class="hint">Δ份额 × 最新价</span>
+                </div>
+                <div class="table-wrap"><table id="outflowTable"></table></div>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-head">
+                <h2>规模榜 TOP 10</h2>
+                <span class="hint">份额 × 最新收盘价</span>
+            </div>
+            <div class="table-wrap"><table id="scaleTable"></table></div>
+        </div>
+    </section>
+
+    <!-- 六档预警 -->
+    <section id="tab-alerts" class="tab-pane">
+        <div class="panel">
+            <div class="panel-head">
+                <h2>份额变动预警</h2>
+                <div class="chips" id="alertTypes">
+                    <button class="chip active" data-type="day">当日</button>
+                    <button class="chip" data-type="week">近一周</button>
+                    <button class="chip" data-type="month">近一月</button>
+                    <button class="chip" data-type="quarter">近一季</button>
+                    <button class="chip" data-type="year">近一年</button>
+                    <button class="chip" data-type="abs">上市以来</button>
+                </div>
+            </div>
+            <div class="alert-summary" id="alertSummary"></div>
+            <div class="table-wrap"><table id="alertTable"></table></div>
+        </div>
+    </section>
+
+    <!-- 基准查询 -->
+    <section id="tab-benchmark" class="tab-pane">
+        <div class="panel">
+            <div class="panel-head">
+                <h2>热门基准</h2>
+                <span class="hint">按跟踪规模排序</span>
+            </div>
+            <div class="bench-grid" id="benchGrid"></div>
+        </div>
+        <div class="panel hidden" id="benchDetail">
+            <div class="panel-head">
+                <h2 id="benchDetailTitle">基准详情</h2>
+                <div class="chips" id="benchRange">
+                    <button class="chip active" data-range="1y">近 1 年</button>
+                    <button class="chip" data-range="3y">近 3 年</button>
+                    <button class="chip" data-range="all">全部</button>
+                </div>
+            </div>
+            <div class="alert-summary" id="benchSummary"></div>
+            <div id="benchChart" class="chart"></div>
+            <div class="table-wrap"><table id="benchTable"></table></div>
+        </div>
+    </section>
+</div>
+
+<!-- 单只详情弹窗 -->
+<div class="modal-mask hidden" id="detailModal">
+    <div class="modal">
+        <button class="modal-close" id="modalClose">&times;</button>
+        <div class="modal-head">
+            <h2 id="detailTitle">-</h2>
+            <div class="detail-badges" id="detailBadges"></div>
+        </div>
+        <div class="kpi-grid small" id="detailKpi"></div>
+        <div class="panel-head modal-chart-head">
+            <h3>份额走势</h3>
+            <div class="chips" id="detailRange">
+                <button class="chip active" data-range="1y">近 1 年</button>
+                <button class="chip" data-range="3y">近 3 年</button>
+                <button class="chip" data-range="all">全部</button>
+            </div>
+        </div>
+        <div id="detailChart" class="chart"></div>
+    </div>
+</div>
+
+<script src="/flow/flow.js"></script>
+</body>
+</html>
