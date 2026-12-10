@@ -35,6 +35,8 @@ STATIC_DIR = os.path.join(PROJECT_ROOT, "static")
 TASK_SCRIPTS = {
     "daily": "daily_collector.py",
     "holder": "holder_collector.py",
+    "valuation": "valuation_collector.py",
+    "nt_list": "nt_list_collector.py",
 }
 
 OUTPUT_LIMIT = 200000      # 入库 output 最大字符数
@@ -96,8 +98,10 @@ def _ensure_schema():
         cur.execute("""
             INSERT INTO task_config (task_key, task_name, enabled, run_time, window_start, window_end)
             VALUES
-                ('daily',  '每日数据采集',     TRUE, '19:00', NULL, NULL),
-                ('holder', '半年报/年报采集', TRUE, '20:00', 1, 60)
+                ('daily',     '每日数据采集',     TRUE, '19:00', NULL, NULL),
+                ('holder',    '半年报/年报采集', TRUE, '20:00', 1, 60),
+                ('valuation', '估值数据采集',     TRUE, '19:30', NULL, NULL),
+                ('nt_list',   '国家队ETF名单更新', FALSE, '08:00', NULL, NULL)
             ON CONFLICT (task_key) DO NOTHING
         """)
         conn.commit()
@@ -334,7 +338,7 @@ def _tick():
                 continue
             if now.time() < task["run_time"]:
                 continue
-            if task["task_key"] == "daily":
+            if task["task_key"] in ("daily", "valuation", "nt_list"):
                 due = True
             elif task["task_key"] == "holder":
                 due = _holder_due(now, task)

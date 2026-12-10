@@ -235,7 +235,7 @@
     function renderTable() {
         const tbody = document.getElementById('etfTableBody');
         if (!tableData.length) {
-            tbody.innerHTML = '<tr><td colspan="12" class="no-data">暂无数据</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="13" class="no-data">暂无数据</td></tr>';
             return;
         }
 
@@ -253,6 +253,7 @@
                 <td><span class="badge badge-nt">${(row.nt_hold_ratio || 0).toFixed(2)}%</span></td>
                 <td>${ntChangeCell(row)}</td>
                 ${chgCell(row.price_chg_period)}
+                ${pePctCell(row)}
                 <td style="font-size:0.75rem;color:var(--text-muted)">
                     ${row.range_start || '-'}<br>${row.range_end || '-'}
                 </td>
@@ -274,5 +275,13 @@
         const cls = v > 0 ? 'val-up' : v < 0 ? 'val-down' : 'val-neutral';
         const sign = v > 0 ? '+' : '';
         return `<span class="${cls}">${sign}${v.toFixed(2)}%</span>`;
+    }
+
+    function pePctCell(row) {
+        if (row.pe_pct == null) return '<td class="val-neutral">-</td>';
+        const level = row.pe_level;
+        const cls = level === 'low' ? 'val-down' : level === 'high' ? 'val-up' : 'val-neutral';
+        const label = level === 'low' ? '低估' : level === 'high' ? '高估' : '中性';
+        return `<td><span class="${cls}">${row.pe_pct.toFixed(1)}%</span><span class="valuation-badge ${level}">${label}</span></td>`;
     }
 })();

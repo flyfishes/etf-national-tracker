@@ -140,6 +140,88 @@
                 <span class="form-msg" data-msg="holder-run"></span>
             </div>
         </section>
+
+        <!-- 估值采集 -->
+        <section class="card task-card" data-task="valuation">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">📊</span>
+                    <span data-role="task-name">估值数据采集</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <div class="form-grid">
+                <div class="form-field">
+                    <label>自动执行</label>
+                    <div class="switch-row">
+                        <label class="switch">
+                            <input type="checkbox" data-field="enabled">
+                            <span class="switch-slider"></span>
+                        </label>
+                        <span class="switch-label" data-role="enabled-text">已关闭</span>
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="valuationRunTime">每天执行时间</label>
+                    <input type="time" id="valuationRunTime" data-field="run_time">
+                </div>
+            </div>
+            <p class="form-hint">采集对应指数的 PE-TTM（中证指数）与 PB（蛋卷，部分宽基）历史估值，供历史估值页使用。</p>
+
+            <div class="task-footer">
+                <button class="btn btn-primary" data-save="valuation">保存配置</button>
+                <span class="form-msg" data-msg="valuation"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <button class="btn" data-run="valuation">立即执行</button>
+                <span class="form-msg" data-msg="valuation-run"></span>
+            </div>
+        </section>
+
+        <!-- 国家队 ETF 名单更新 -->
+        <section class="card task-card" data-task="nt_list">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="emoji">🏛️</span>
+                    <span data-role="task-name">国家队ETF名单更新</span>
+                </div>
+                <span class="run-state" data-run-state></span>
+            </div>
+
+            <div class="form-grid">
+                <div class="form-field">
+                    <label>自动执行</label>
+                    <div class="switch-row">
+                        <label class="switch">
+                            <input type="checkbox" data-field="enabled">
+                            <span class="switch-slider"></span>
+                        </label>
+                        <span class="switch-label" data-role="enabled-text">已关闭</span>
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="ntListRunTime">每天执行时间</label>
+                    <input type="time" id="ntListRunTime" data-field="run_time">
+                </div>
+            </div>
+            <p class="form-hint">扫描全市场 ETF 的十大持有人，按国家队关键词重新识别名单，并同步移除已退出的 ETF；全量扫描约需数分钟，建议手动执行。</p>
+
+            <div class="task-footer">
+                <button class="btn btn-primary" data-save="nt_list">保存配置</button>
+                <span class="form-msg" data-msg="nt_list"></span>
+            </div>
+
+            <div class="task-divider"></div>
+
+            <div class="manual-run">
+                <button class="btn" data-run="nt_list">立即执行</button>
+                <span class="form-msg" data-msg="nt_list-run"></span>
+            </div>
+        </section>
     </div>
 
     <!-- 运行日志 -->

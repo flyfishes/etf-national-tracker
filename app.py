@@ -11,7 +11,7 @@ import psycopg2.extras
 from psycopg2 import pool as pg_pool
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import DB_CONFIG, INDEX_ETFS, STOCK_LINK, FLASK_HOST, FLASK_PORT, FLASK_DEBUG
+from config import DB_CONFIG, INDEX_ETFS, ETF_INDEX_MAP, STOCK_LINK, FLASK_HOST, FLASK_PORT, FLASK_DEBUG
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
@@ -192,6 +192,21 @@ def api_overview_table():
         """)
         prev_amt_map = {r[0]: float(r[1]) for r in cur.fetchall()}
 
+        # 5) 指数 PE 全历史百分位 (单条 SQL)
+        cur.execute("""
+            WITH cur AS (
+                SELECT DISTINCT ON (index_code) index_code, pe AS current
+                FROM index_valuation WHERE pe IS NOT NULL
+                ORDER BY index_code, trade_date DESC
+            )
+            SELECT v.index_code, COUNT(*) FILTER (WHERE v.pe <= c.current), COUNT(*)
+            FROM index_valuation v
+            JOIN cur c ON c.index_code = v.index_code
+            WHERE v.pe IS NOT NULL
+            GROUP BY v.index_code, c.current
+        """)
+        pe_pct_map = {r[0]: (round(r[1] / r[2] * 100, 2) if r[2] else None) for r in cur.fetchall()}
+
         results = []
         for code, name, latest_share, s1d, s1w, s1m, s3m, s1y, range_start in share_rows:
             latest_share = float(latest_share) if latest_share is not None else None
@@ -232,6 +247,10 @@ def api_overview_table():
             if close_now and close_base and float(close_base) > 0:
                 row["price_chg_period"] = round(
                     (float(close_now) - float(close_base)) / float(close_base) * 100, 2)
+
+            index_code, _ = ETF_INDEX_MAP.get(code, (None, None))
+            row["pe_pct"] = pe_pct_map.get(index_code) if index_code else None
+            row["pe_level"] = _valuation_level(row["pe_pct"])
 
             results.append(row)
 
@@ -311,6 +330,154 @@ def api_detail(ts_code):
             "latest_report_date": report_dates[0].isoformat() if report_dates else None,
             "prev_report_date": report_dates[1].isoformat() if len(report_dates) > 1 else None,
             "stock_link": STOCK_LINK.format(code=ts_code),
+        })
+    finally:
+        release_db(conn)
+
+# ─── 历史估值 ───
+VALUATION_WINDOWS = {"3y": 1095, "5y": 1825, "10y": 3650, "all": None}
+
+def _valuation_since(anchor, window):
+    days = VALUATION_WINDOWS.get(window)
+    return None if days is None else anchor - timedelta(days=days)
+
+def _valuation_level(pct):
+    if pct is None: return None
+    if pct < 20: return "low"
+    if pct > 80: return "high"
+    return "mid"
+
+@app.route("/valuation")
+def valuation_page():
+    return send_from_directory("static", "valuation.html")
+
+@app.route("/api/valuation/table")
+def api_valuation_table():
+    window = request.args.get("window", "5y")
+    if window not in VALUATION_WINDOWS:
+        window = "5y"
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT MAX(trade_date) FROM index_valuation")
+        anchor = cur.fetchone()[0]
+        if not anchor:
+            return cached_json({"data": [], "window": window, "latest_date": None})
+        since = _valuation_since(anchor, window)
+
+        def stats(col):
+            """窗口内最新值 + 估值百分位 (<= 当前值的样本占比)"""
+            cur.execute(f"""
+                WITH cur AS (
+                    SELECT DISTINCT ON (index_code) index_code, trade_date, {col} AS current
+                    FROM index_valuation WHERE {col} IS NOT NULL
+                    ORDER BY index_code, trade_date DESC
+                )
+                SELECT v.index_code, c.trade_date, c.current,
+                       COUNT(*) FILTER (WHERE v.{col} <= c.current), COUNT(*)
+                FROM index_valuation v
+                JOIN cur c ON c.index_code = v.index_code
+                WHERE v.{col} IS NOT NULL
+                  AND (%s IS NULL OR v.trade_date >= %s)
+                GROUP BY v.index_code, c.trade_date, c.current
+            """, (since, since))
+            return {r[0]: {"date": r[1].isoformat(), "current": float(r[2]),
+                           "pct": round(r[3] / r[4] * 100, 2) if r[4] else None}
+                    for r in cur.fetchall()}
+
+        pe_stats, pb_stats = stats("pe"), stats("pb")
+
+        cur.execute("SELECT DISTINCT ts_code, name FROM nt_etf_list ORDER BY ts_code")
+        results = []
+        for ts_code, name in cur.fetchall():
+            index_code, index_name = ETF_INDEX_MAP.get(ts_code, (None, None))
+            pe = pe_stats.get(index_code) if index_code else None
+            pb = pb_stats.get(index_code) if index_code else None
+            results.append({
+                "ts_code": ts_code, "name": name,
+                "index_code": index_code, "index_name": index_name,
+                "data_date": (pe or pb or {}).get("date"),
+                "pe": pe["current"] if pe else None,
+                "pe_pct": pe["pct"] if pe else None,
+                "pe_level": _valuation_level(pe["pct"] if pe else None),
+                "pb": pb["current"] if pb else None,
+                "pb_pct": pb["pct"] if pb else None,
+                "pb_level": _valuation_level(pb["pct"] if pb else None),
+            })
+
+        return cached_json({
+            "data": results,
+            "window": window,
+            "latest_date": anchor.isoformat(),
+        })
+    finally:
+        release_db(conn)
+
+@app.route("/api/valuation/<index_code>")
+def api_valuation_index(index_code):
+    window = request.args.get("window", "5y")
+    if window not in VALUATION_WINDOWS:
+        window = "5y"
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT MAX(trade_date) FROM index_valuation
+            WHERE index_code = %s AND pe IS NOT NULL
+        """, (index_code,))
+        anchor = cur.fetchone()[0]
+        if not anchor:
+            return jsonify({"error": "该指数暂无估值数据"}), 404
+        since = _valuation_since(anchor, window)
+
+        cur.execute("""
+            SELECT trade_date, pe, pb FROM index_valuation
+            WHERE index_code = %s AND (%s IS NULL OR trade_date >= %s)
+              AND (pe IS NOT NULL OR pb IS NOT NULL)
+            ORDER BY trade_date
+        """, (index_code, since, since))
+        pe_series, pb_series = [], []
+        for trade_date, pe, pb in cur.fetchall():
+            if pe is not None:
+                pe_series.append({"date": trade_date.isoformat(), "value": float(pe)})
+            if pb is not None:
+                pb_series.append({"date": trade_date.isoformat(), "value": float(pb)})
+
+        def latest(col):
+            cur.execute(f"""
+                SELECT trade_date, {col} FROM index_valuation
+                WHERE index_code = %s AND {col} IS NOT NULL
+                ORDER BY trade_date DESC LIMIT 1
+            """, (index_code,))
+            return cur.fetchone()
+
+        def percentile(series, current):
+            if current is None or not series:
+                return None
+            return round(sum(1 for p in series if p["value"] <= current) / len(series) * 100, 2)
+
+        pe_cur, pb_cur = latest("pe"), latest("pb")
+        pe_value = float(pe_cur[1]) if pe_cur else None
+        pb_value = float(pb_cur[1]) if pb_cur else None
+        pe_pct = percentile(pe_series, pe_value)
+        pb_pct = percentile(pb_series, pb_value)
+
+        index_name = next((n for c, n in ETF_INDEX_MAP.values() if c == index_code), index_code)
+        return cached_json({
+            "index_code": index_code,
+            "index_name": index_name,
+            "window": window,
+            "series": {"pe": pe_series, "pb": pb_series},
+            "pe": {
+                "current": pe_value,
+                "date": pe_cur[0].isoformat() if pe_cur else None,
+                "pct": pe_pct, "level": _valuation_level(pe_pct),
+            },
+            "pb": {
+                "current": pb_value,
+                "date": pb_cur[0].isoformat() if pb_cur else None,
+                "pct": pb_pct, "level": _valuation_level(pb_pct),
+            },
         })
     finally:
         release_db(conn)

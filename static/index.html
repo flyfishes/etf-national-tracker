@@ -20,6 +20,7 @@
             </div>
         </div>
         <div class="header-meta">
+            <a href="/valuation" class="admin-link">历史估值</a>
             <a href="/admin" class="admin-link">任务管理</a>
             <span class="status-dot"></span>
             <span id="lastUpdate">加载中...</span>
@@ -70,11 +71,12 @@
                         <th data-sort="nt_hold_ratio">国家队占比%</th>
                         <th data-sort="nt_hold_change" title="按最新两期定期报告计算">持仓变化</th>
                         <th data-sort="price_chg_period" title="所选区间内收盘价涨跌幅">阶段涨跌幅</th>
+                        <th data-sort="pe_pct" title="对应指数 PE-TTM 在全部历史中的百分位">PE百分位</th>
                         <th>区间</th>
                     </tr>
                 </thead>
                 <tbody id="etfTableBody">
-                    <tr><td colspan="12" class="no-data"><div class="loading-overlay"><div class="spinner"></div>加载数据...</div></td></tr>
+                    <tr><td colspan="13" class="no-data"><div class="loading-overlay"><div class="spinner"></div>加载数据...</div></td></tr>
                 </tbody>
             </table>
         </div>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>历史估值 — ETF 国家队量化看板</title>
+    <meta name="description" content="国家队 ETF 对应指数的历史 PE/PB 估值与估值百分位">
+    <link rel="stylesheet" href="/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+</head>
+<body>
+<div class="app-container">
+    <a href="/" class="back-btn">← 返回看板</a>
+
+    <header class="header">
+        <div class="header-title">
+            <span class="icon">📊</span>
+            <div>
+                <h1>历史估值</h1>
+                <span class="header-subtitle">国家队 ETF 对应指数历史同期 PE-TTM / PB 与估值百分位</span>
+            </div>
+        </div>
+        <div class="header-meta">
+            <span class="status-dot"></span>
+            <span id="latestDate">加载中...</span>
+        </div>
+    </header>
+
+    <section class="card" id="chartCard">
+        <div class="card-header">
+            <div class="card-title">
+                <span class="emoji">📈</span>
+                <span id="chartTitle">估值走势</span>
+            </div>
+            <div class="stat-chips" id="chartStats"></div>
+        </div>
+        <div class="chart-container" id="valuationChart">
+            <div class="loading-overlay"><div class="spinner"></div>加载估值曲线...</div>
+        </div>
+    </section>
+
+    <section class="card">
+        <div class="card-header">
+            <div class="card-title">
+                <span class="emoji">📋</span>
+                国家队持仓 ETF 对应指数估值
+            </div>
+            <div class="time-selector" id="windowSelector">
+                <button class="time-btn" data-window="3y">3年</button>
+                <button class="time-btn active" data-window="5y">5年</button>
+                <button class="time-btn" data-window="10y">10年</button>
+                <button class="time-btn" data-window="all">全部</button>
+            </div>
+        </div>
+        <div class="table-wrapper">
+            <table id="valuationTable" class="valuation-table">
+                <thead>
+                    <tr>
+                        <th data-sort="ts_code">代码</th>
+                        <th data-sort="name">名称</th>
+                        <th data-sort="index_name">对应指数</th>
+                        <th data-sort="pe">PE-TTM</th>
+                        <th data-sort="pe_pct">PE 百分位</th>
+                        <th data-sort="pb">PB</th>
+                        <th data-sort="pb_pct">PB 百分位</th>
+                        <th data-sort="data_date">数据日期</th>
+                    </tr>
+                </thead>
+                <tbody id="valuationBody">
+                    <tr><td colspan="8" class="no-data"><div class="loading-overlay"><div class="spinner"></div>加载数据...</div></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p class="form-hint">百分位 = 所选窗口内估值小于或等于当前值的交易日占比；&lt;20% 低估、20%~80% 中性、&gt;80% 高估。“—”表示暂无数据，点击行查看历史曲线。</p>
+    </section>
+</div>
+<script src="/js/valuation.js"></script>
+</body>
+</html>

@@ -148,9 +148,27 @@ COMMENT ON COLUMN task_run.status IS '运行状态: running / success / failed';
 
 CREATE INDEX IF NOT EXISTS idx_task_run_key_id ON task_run (task_key, id DESC);
 
+-- 8. 指数估值表 (日频, PE/PB)
+CREATE TABLE IF NOT EXISTS index_valuation (
+    index_code    VARCHAR(10) NOT NULL,              -- 指数代码, 如 000300
+    trade_date    DATE NOT NULL,
+    pe            NUMERIC(12, 4),                     -- 市盈率 PE-TTM
+    pb            NUMERIC(12, 4),                     -- 市净率
+    source        VARCHAR(20),                        -- 数据来源 csindex / danjuan
+    updated_at    TIMESTAMP DEFAULT NOW(),
+    PRIMARY KEY (index_code, trade_date)
+);
+
+COMMENT ON TABLE index_valuation IS '指数历史估值 (PE 来源: 中证指数, PB 来源: 蛋卷)';
+
+CREATE INDEX IF NOT EXISTS idx_index_valuation_code_date
+    ON index_valuation (index_code, trade_date DESC);
+
 -- 默认任务配置 (不存在才插入)
 INSERT INTO task_config (task_key, task_name, enabled, run_time, window_start, window_end)
 VALUES
-    ('daily',  '每日数据采集',     TRUE, '19:00', NULL, NULL),
-    ('holder', '半年报/年报采集', TRUE, '20:00', 1, 60)
+    ('daily',     '每日数据采集',     TRUE, '19:00', NULL, NULL),
+    ('holder',    '半年报/年报采集', TRUE, '20:00', 1, 60),
+    ('valuation', '估值数据采集',     TRUE, '19:30', NULL, NULL),
+    ('nt_list',   '国家队ETF名单更新', FALSE, '08:00', NULL, NULL)
 ON CONFLICT (task_key) DO NOTHING;

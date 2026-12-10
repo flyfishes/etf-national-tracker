@@ -4,7 +4,7 @@
 (function () {
     'use strict';
 
-    const TASK_NAMES = { daily: '每日数据采集', holder: '半年报/年报采集' };
+    const TASK_NAMES = { daily: '每日数据采集', holder: '半年报/年报采集', valuation: '估值数据采集', nt_list: '国家队ETF名单更新' };
     const expanded = new Set();       // 展开中的运行记录 id
     const outputCache = new Map();    // 已加载的完整输出
     let pollTimer = null;
