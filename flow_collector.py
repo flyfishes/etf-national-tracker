@@ -12,6 +12,7 @@ ETF 资金流看板 — 全市场 ETF 份额 / 行情采集
     python flow_collector.py --init          # 首次初始化: 额外回填近 3 年沪市份额
     python flow_collector.py --init --years 2
     python flow_collector.py --init --skip-backfill   # 只采快照和元数据
+    python flow_collector.py --backfill-quotes        # 回填近 3 年日线行情 (新浪)
 """
 import os
 import re
@@ -132,6 +133,57 @@ T0_KEYWORDS = (
     "德国", "法国", "海外", "QDII", "H股", "美国", "日本", "黄金", "原油",
     "白银", "债", "货币", "短融", "REIT",
 )
+
+# ─── 分类规则: 宽基 / 行业 / 主题 / 跨境 / 商品 / 债券 ───────
+CATEGORY_BY_BENCHMARK = {
+    # 宽基
+    "CSI300": "宽基", "CSI_A500": "宽基", "CSI_A50": "宽基", "CSI500": "宽基",
+    "CSI1000": "宽基", "CSI2000": "宽基", "CSI800": "宽基", "CSI100": "宽基",
+    "SSE50": "宽基", "SSE180": "宽基", "SSE380": "宽基",
+    "STAR50": "宽基", "STAR100": "宽基", "STAR_COMP": "宽基",
+    "CYB50": "宽基", "CYB": "宽基", "SZ100": "宽基", "SZ_COMP": "宽基",
+    "BSE50": "宽基", "SC50": "宽基", "MSCI": "宽基",
+    # 跨境
+    "HSTECH": "跨境", "HSI": "跨境", "HK_CONNECT": "跨境", "NDX100": "跨境",
+    "SPX500": "跨境", "DJI": "跨境", "N225": "跨境", "DAX": "跨境", "CAC40": "跨境",
+    # 商品
+    "GOLD": "商品", "SILVER": "商品", "OIL": "商品",
+    # 债券
+    "BOND": "债券", "POLICY_BOND": "债券", "CB": "债券", "SHORT_BOND": "债券",
+    "MONEY": "债券",
+}
+
+CATEGORY_KEYWORDS = [
+    ("债券", ("债", "货币", "现金", "短融", "存单")),
+    ("商品", ("黄金", "白银", "原油", "豆粕", "白糖", "商品", "能源化工", "饲料")),
+    ("跨境", ("港股", "恒生", "恒指", "H股", "纳指", "纳斯达克", "标普", "道琼斯",
+              "日经", "德国", "法国", "海外", "全球", "美国", "日本", "亚太",
+              "东南亚", "沙特", "越南", "印度", "QDII", "中概")),
+    ("宽基", ("沪深300", "中证A500", "中证A50", "中证500", "中证1000", "中证2000",
+              "中证800", "中证100", "上证50", "上证180", "上证380", "科创50",
+              "科创100", "科创综指", "创业板50", "创业板", "深证100", "深证成指",
+              "北证50", "双创50", "中证全指", "MSCI")),
+    ("行业", ("医药", "医疗", "生物", "证券", "券商", "半导体", "芯片", "军工",
+              "新能源", "光伏", "电池", "银行", "消费", "白酒", "食品", "饮料",
+              "煤炭", "钢铁", "化工", "有色", "地产", "农业", "养殖", "家电",
+              "汽车", "机械", "建材", "电力", "环保", "游戏", "传媒", "旅游",
+              "保险", "通信", "石油")),
+    ("主题", ("红利", "科技", "人工智能", "机器人", "云计算", "央企", "国企",
+              "碳中和", "低碳", "ESG", "成长", "价值", "质量", "策略", "龙头",
+              "创新", "数字经济", "信创", "大数据", "航天", "卫星", "低空")),
+]
+
+
+def infer_category(name, benchmark_code):
+    """按跟踪基准优先、名称关键词兜底推断分类"""
+    cat = CATEGORY_BY_BENCHMARK.get(benchmark_code or "")
+    if cat:
+        return cat
+    text = name or ""
+    for cat, kws in CATEGORY_KEYWORDS:
+        if any(k in text for k in kws):
+            return cat
+    return "其他"
 
 
 def log(msg):
@@ -447,6 +499,24 @@ def refresh_metadata(conn, only_missing=True, workers=5):
     log("元数据: 已更新 %d 只" % len(results))
 
 
+# ─── 分类回填 ────────────────────────────────────────────────
+
+def refresh_categories(conn):
+    """按名称 + 跟踪基准重新推断全部 ETF 分类"""
+    cur = conn.cursor()
+    cur.execute("SELECT ts_code, name, benchmark_code FROM flow_etf_info")
+    rows = [(code, infer_category(name, bm)) for code, name, bm in cur.fetchall()]
+    if not rows:
+        return
+    execute_values(cur, """
+        UPDATE flow_etf_info AS f SET category = v.category
+        FROM (VALUES %s) AS v(code, category)
+        WHERE f.ts_code = v.code
+    """, rows, page_size=500)
+    conn.commit()
+    log("分类: 已更新 %d 只" % len(rows))
+
+
 # ─── 快照采集 ────────────────────────────────────────────────
 
 def collect_snapshot(conn):
@@ -461,23 +531,26 @@ def collect_snapshot(conn):
     for code, q in quotes.items():
         name = clean_text(q["name"]) or code
         bm_code, bm_name = normalize_benchmark("", name)
-        info_rows[code] = (code, name, exchange_of(code), is_t0(name), bm_code, bm_name)
+        info_rows[code] = (code, name, exchange_of(code), is_t0(name), bm_code, bm_name,
+                           infer_category(name, bm_code))
     for code, s in szse_shares.items():
         if code in info_rows:
             continue
         name = clean_text(s["name"]) or code
         bm_code, bm_name = normalize_benchmark("", name)
-        info_rows[code] = (code, name, "SZ", is_t0(name), bm_code, bm_name)
+        info_rows[code] = (code, name, "SZ", is_t0(name), bm_code, bm_name,
+                           infer_category(name, bm_code))
     for code in sse_shares:
         if code in info_rows:
             continue
         bm_code, bm_name = normalize_benchmark("", "")
-        info_rows[code] = (code, code, "SH", False, bm_code, bm_name)
+        info_rows[code] = (code, code, "SH", False, bm_code, bm_name,
+                           infer_category(code, bm_code))
 
     cur = conn.cursor()
     execute_values(cur, """
         INSERT INTO flow_etf_info
-            (ts_code, name, exchange, is_t0, benchmark_code, benchmark_name)
+            (ts_code, name, exchange, is_t0, benchmark_code, benchmark_name, category)
         VALUES %s
         ON CONFLICT (ts_code) DO UPDATE SET
             name = EXCLUDED.name,
@@ -575,23 +648,127 @@ def backfill_sse_shares(conn, years=3):
     log("回填完成: 成功 %d 天" % ok)
 
 
+# ─── 历史行情回填 (新浪日线) ─────────────────────────────────
+
+SINA_KLINE_URL = (
+    "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?"
+    "symbol={sym}&scale=240&ma=no&datalen=1023"
+)
+
+_direct_session = None
+
+
+def _get_direct(url, headers, timeout=20):
+    """直连 (不走系统代理)"""
+    global _direct_session
+    for i in range(RETRY + 1):
+        try:
+            if _direct_session is None:
+                _direct_session = requests.Session()
+                _direct_session.trust_env = False
+            return _direct_session.get(url, headers=headers,
+                                       timeout=timeout, verify=False)
+        except Exception as e:
+            last = e
+            try:
+                _direct_session.close()
+            except Exception:
+                pass
+            _direct_session = None
+            time.sleep(2 + i * 2 + random.random())
+    raise last
+
+
+def fetch_sina_kline(code, beg_date):
+    """新浪历史日线; 单次返回最近 1023 根; 返回 [(date, close)]"""
+    sym = ("sh" if exchange_of(code) == "SH" else "sz") + code
+    r = _get_direct(SINA_KLINE_URL.format(sym=sym),
+                    {"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"})
+    out = {}
+    for line in r.json() or []:
+        d = _parse_date(line.get("day"))
+        close = _num(line.get("close"))
+        if d is not None and close is not None and d >= beg_date:
+            out[d] = close
+    return sorted(out.items())
+
+
+def backfill_quotes(conn, years=3, workers=4, min_rows=200):
+    """回填全市场 ETF 历史日线, 已有足够行数的代码跳过 (可断点续跑)"""
+    cur = conn.cursor()
+    beg_date = date.today() - timedelta(days=365 * years + 15)
+    cur.execute("""
+        SELECT i.ts_code, COUNT(q.trade_date)
+        FROM flow_etf_info i
+        LEFT JOIN flow_etf_quote q ON q.ts_code = i.ts_code
+        GROUP BY i.ts_code
+        ORDER BY i.ts_code
+    """)
+    todo = [r[0] for r in cur.fetchall() if (r[1] or 0) < min_rows]
+    log("行情回填: 待回填 %d 只 (每只起始 %s, 已有 >= %d 行跳过)"
+        % (len(todo), beg_date.isoformat(), min_rows))
+    if not todo:
+        return
+
+    def work(code):
+        try:
+            time.sleep(0.1 + random.random() * 0.2)
+            return code, fetch_sina_kline(code, beg_date)
+        except Exception:
+            return code, None
+
+    ok = fail = done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(work, c) for c in todo]
+        for fut in as_completed(futures):
+            code, rows = fut.result()
+            done += 1
+            if not rows:
+                fail += 1
+            else:
+                vals = [(code, d, close, None, None, None)
+                        for d, close in rows]
+                execute_values(cur, """
+                    INSERT INTO flow_etf_quote
+                        (ts_code, trade_date, close, pct_chg, amount, iopv)
+                    VALUES %s
+                    ON CONFLICT (ts_code, trade_date) DO UPDATE SET
+                        close = EXCLUDED.close,
+                        amount = COALESCE(EXCLUDED.amount, flow_etf_quote.amount)
+                """, vals, page_size=500)
+                conn.commit()
+                ok += 1
+            if done % 100 == 0:
+                log("  行情回填进度 %d/%d (成功 %d, 失败 %d)" % (done, len(todo), ok, fail))
+    log("行情回填完成: 成功 %d 只, 失败 %d 只" % (ok, fail))
+
+
 # ─── 入口 ────────────────────────────────────────────────────
 
 def main():
     parser = argparse.ArgumentParser(description="ETF 资金流数据采集")
     parser.add_argument("--init", action="store_true", help="初始化: 回填历史份额 + 全量元数据")
-    parser.add_argument("--years", type=int, default=3, help="回填年数 (默认 3)")
+    parser.add_argument("--years", type=int, default=3, help="份额回填年数 (默认 3)")
     parser.add_argument("--skip-backfill", action="store_true", help="跳过沪市份额回填")
     parser.add_argument("--skip-meta", action="store_true", help="跳过基金元数据抓取")
+    parser.add_argument("--backfill-quotes", action="store_true",
+                        help="仅回填历史日线行情 (新浪日线), 完成后退出")
+    parser.add_argument("--quote-years", type=int, default=3, help="行情回填年数 (默认 3)")
+    parser.add_argument("--quote-workers", type=int, default=4, help="行情回填并发数 (默认 4)")
     args = parser.parse_args()
 
     conn = get_db_conn()
     try:
         ensure_schema(conn)
         log("表结构就绪")
+        if args.backfill_quotes:
+            refresh_categories(conn)
+            backfill_quotes(conn, years=args.quote_years, workers=args.quote_workers)
+            return
         collect_snapshot(conn)
         if not args.skip_meta:
             refresh_metadata(conn, only_missing=not args.init, workers=5 if not args.init else 6)
+        refresh_categories(conn)
         if args.init and not args.skip_backfill:
             backfill_sse_shares(conn, years=args.years)
     finally:

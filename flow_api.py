@@ -27,6 +27,7 @@ STATIC_FLOW = os.path.join(PROJECT_ROOT, "static", "flow")
 
 FLOW_KEYS = ("day", "week", "month", "quarter", "year", "abs")
 RANGE_DAYS = {"1y": 366, "3y": 366 * 3 + 15, "all": None}
+CATEGORIES = ("宽基", "行业", "主题", "跨境", "商品", "债券")
 
 _get_db = None
 _release_db = None
@@ -52,7 +53,8 @@ def _base_dates(share_date):
     }
 
 
-def _fetch_rows(cur, share_date, quote_date, include_t0=False, code=None, benchmark=None):
+def _fetch_rows(cur, share_date, quote_date, include_t0=False, code=None, benchmark=None,
+                category=None):
     """读取单只/全部 ETF 的最新份额、收盘价与各周期基期份额"""
     bd = _base_dates(share_date)
     where = []
@@ -72,11 +74,14 @@ def _fetch_rows(cur, share_date, quote_date, include_t0=False, code=None, benchm
     if benchmark:
         where.append("i.benchmark_code = %(benchmark)s")
         params["benchmark"] = benchmark
+    if category:
+        where.append("i.category = %(category)s")
+        params["category"] = category
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
 
     cur.execute("""
         SELECT i.ts_code, i.name, i.exchange, i.is_t0,
-               i.benchmark_code, i.benchmark_name,
+               i.benchmark_code, i.benchmark_name, i.category,
                s.total_share, q.close,
                p.total_share, p.trade_date,
                w.total_share, m.total_share, qt.total_share, y.total_share,
@@ -124,7 +129,7 @@ def _fetch_rows(cur, share_date, quote_date, include_t0=False, code=None, benchm
 
     rows = []
     for r in cur.fetchall():
-        (ts_code, name, exchange, is_t0, bm_code, bm_name,
+        (ts_code, name, exchange, is_t0, bm_code, bm_name, category,
          share, close, prev, prev_date, wk, mo, qt, yr, first, first_date) = r
         share = float(share) if share is not None else None
         close = float(close) if close is not None else None
@@ -135,6 +140,7 @@ def _fetch_rows(cur, share_date, quote_date, include_t0=False, code=None, benchm
             "is_t0": bool(is_t0),
             "benchmark_code": bm_code or "OTHER",
             "benchmark_name": bm_name or "其他",
+            "category": category or "其他",
             "share": share,
             "close": close,
             "scale": (share * close) if (share is not None and close is not None) else None,
@@ -214,6 +220,7 @@ def _slim(row):
         "is_t0": row["is_t0"],
         "benchmark_code": row["benchmark_code"],
         "benchmark_name": row["benchmark_name"],
+        "category": row.get("category", "其他"),
         "share": row["share"],
         "close": row["close"],
         "scale": row["scale"],
@@ -232,6 +239,91 @@ def _include_t0():
     return request.args.get("include_t0", "0") in ("1", "true", "True")
 
 
+def _category():
+    c = (request.args.get("category") or "").strip()
+    return c if c in CATEGORIES else None
+
+
+def _streak(flows):
+    """连续同向净流入/流出天数; flows 按日期升序 [(date, value)]"""
+    sign = 0
+    days = 0
+    for _d, v in reversed(flows or []):
+        if v is None or v == 0:
+            break
+        s = 1 if v > 0 else -1
+        if sign == 0:
+            sign = s
+        if s != sign:
+            break
+        days += 1
+    return sign, days
+
+
+def _recent_daily_flows(cur, share_date, include_t0, category=None, lookback=45):
+    """近若干日每只 ETF 的日度资金流 {code: [(date, value)]}"""
+    cutoff = share_date - timedelta(days=lookback)
+    where = ["s.trade_date <= %(sdate)s", "s.trade_date >= %(cutoff)s"]
+    params = {"sdate": share_date, "cutoff": cutoff}
+    if not include_t0:
+        where.append("i.is_t0 = FALSE")
+    if category:
+        where.append("i.category = %(category)s")
+        params["category"] = category
+    cur.execute("""
+        WITH d AS (
+            SELECT s.ts_code, s.trade_date, s.total_share,
+                   LAG(s.total_share) OVER (
+                       PARTITION BY s.ts_code ORDER BY s.trade_date
+                   ) AS prev
+            FROM flow_etf_share s
+            JOIN flow_etf_info i ON i.ts_code = s.ts_code
+            WHERE """ + " AND ".join(where) + """
+        )
+        SELECT d.ts_code, d.trade_date,
+               (d.total_share - d.prev) * q.close
+        FROM d
+        JOIN flow_etf_quote q
+          ON q.ts_code = d.ts_code AND q.trade_date = d.trade_date
+        WHERE d.prev IS NOT NULL
+        ORDER BY d.ts_code, d.trade_date
+    """, params)
+    out = {}
+    for code, d, flow in cur.fetchall():
+        out.setdefault(code, []).append(
+            (d, float(flow) if flow is not None else None))
+    return out
+
+
+def _coverage(cur, share_date, quote_date):
+    """沪深份额与行情覆盖统计"""
+    cur.execute("""
+        SELECT i.exchange,
+               COUNT(*) FILTER (WHERE s.trade_date = %(sdate)s) AS latest_count,
+               MIN(s.trade_date) AS first_date
+        FROM flow_etf_share s
+        JOIN flow_etf_info i ON i.ts_code = s.ts_code
+        GROUP BY i.exchange
+    """, {"sdate": share_date})
+    by_ex = {}
+    for ex, latest_count, first_date in cur.fetchall():
+        by_ex[ex] = {
+            "count": int(latest_count or 0),
+            "first_date": first_date.isoformat() if first_date else None,
+        }
+    quote_rows = 0
+    if quote_date:
+        cur.execute("SELECT COUNT(*) FROM flow_etf_quote WHERE trade_date = %s",
+                    (quote_date,))
+        quote_rows = int(cur.fetchone()[0] or 0)
+    return {
+        "share_date": share_date.isoformat(),
+        "quote_date": quote_date.isoformat() if quote_date else None,
+        "quote_rows": quote_rows,
+        "share_by_exchange": by_ex,
+    }
+
+
 # ─── 页面 ────────────────────────────────────────────────────
 
 @bp.route("")
@@ -245,6 +337,7 @@ def flow_page():
 @bp.route("/api/overview")
 def api_overview():
     include_t0 = _include_t0()
+    category = _category()
     conn = _get_db()
     cur = conn.cursor()
     try:
@@ -253,9 +346,9 @@ def api_overview():
             return _cached_json({
                 "share_date": None, "quote_date": None,
                 "kpi": None, "inflow": [], "outflow": [], "scale_top": [],
-                "benchmarks": [],
+                "benchmarks": [], "coverage": None,
             })
-        rows = _fetch_rows(cur, share_date, quote_date, include_t0)
+        rows = _fetch_rows(cur, share_date, quote_date, include_t0, category=category)
 
         total_share = sum(r["share"] for r in rows if r["share"] is not None)
         total_scale = sum(r["scale"] for r in rows if r["scale"] is not None)
@@ -288,11 +381,82 @@ def api_overview():
         return _cached_json({
             "share_date": share_date.isoformat(),
             "quote_date": quote_date.isoformat() if quote_date else None,
+            "category": category or "",
             "kpi": kpi,
             "inflow": by_flow("day", True)[:10],
             "outflow": by_flow("day", False)[:10],
             "scale_top": [_slim(r) for r in scale_top],
             "benchmarks": bench,
+            "coverage": _coverage(cur, share_date, quote_date),
+        })
+    finally:
+        _release_db(conn)
+
+
+# ─── 资金流趋势 ──────────────────────────────────────────────
+
+@bp.route("/api/trend")
+def api_trend():
+    try:
+        days = max(7, min(int(request.args.get("days", 90)), 730))
+    except ValueError:
+        days = 90
+    include_t0 = _include_t0()
+    category = _category()
+    conn = _get_db()
+    cur = conn.cursor()
+    try:
+        share_date, quote_date = _latest_dates(cur)
+        if not share_date:
+            return _cached_json({"share_date": None, "series": [], "days": days})
+        cutoff = share_date - timedelta(days=days)
+        scan_from = cutoff - timedelta(days=20)   # 缓冲, 保证首日有前值
+        where = ["s.trade_date <= %(sdate)s", "s.trade_date >= %(scan)s"]
+        params = {"sdate": share_date, "scan": scan_from}
+        if not include_t0:
+            where.append("i.is_t0 = FALSE")
+        if category:
+            where.append("i.category = %(category)s")
+            params["category"] = category
+        cur.execute("""
+            WITH d AS (
+                SELECT s.ts_code, s.trade_date, s.total_share,
+                       LAG(s.total_share) OVER (
+                           PARTITION BY s.ts_code ORDER BY s.trade_date
+                       ) AS prev
+                FROM flow_etf_share s
+                JOIN flow_etf_info i ON i.ts_code = s.ts_code
+                WHERE """ + " AND ".join(where) + """
+            )
+            SELECT d.trade_date,
+                   SUM((d.total_share - d.prev) * q.close) AS flow,
+                   COUNT(*) AS n
+            FROM d
+            JOIN flow_etf_quote q
+              ON q.ts_code = d.ts_code AND q.trade_date = d.trade_date
+            WHERE d.prev IS NOT NULL
+            GROUP BY d.trade_date
+            ORDER BY d.trade_date
+        """, params)
+        series = []
+        cum = 0.0
+        for d, flow, n in cur.fetchall():
+            if d < cutoff or flow is None:
+                continue
+            flow = float(flow)
+            cum += flow
+            series.append({
+                "date": d.isoformat(),
+                "flow": flow,
+                "cum": cum,
+                "count": int(n),
+            })
+        return _cached_json({
+            "days": days,
+            "category": category or "",
+            "share_date": share_date.isoformat(),
+            "quote_date": quote_date.isoformat() if quote_date else None,
+            "series": series,
         })
     finally:
         _release_db(conn)
@@ -306,10 +470,15 @@ def api_alerts():
     if type_key not in FLOW_KEYS:
         type_key = "day"
     include_t0 = _include_t0()
+    category = _category()
     try:
         limit = max(1, min(int(request.args.get("limit", 100)), 300))
     except ValueError:
         limit = 100
+    try:
+        min_amount = max(0.0, float(request.args.get("min_amount", 0) or 0))
+    except ValueError:
+        min_amount = 0.0
 
     conn = _get_db()
     cur = conn.cursor()
@@ -317,9 +486,15 @@ def api_alerts():
         share_date, quote_date = _latest_dates(cur)
         if not share_date:
             return _cached_json({"type": type_key, "share_date": None, "rows": []})
-        rows = _fetch_rows(cur, share_date, quote_date, include_t0)
+        rows = _fetch_rows(cur, share_date, quote_date, include_t0,
+                           category=category)
         valid = [r for r in rows if r["flows"][type_key]["value"] is not None]
+        if min_amount > 0:
+            valid = [r for r in valid
+                     if abs(r["flows"][type_key]["value"]) >= min_amount]
         valid.sort(key=lambda r: abs(r["flows"][type_key]["value"]), reverse=True)
+
+        daily = _recent_daily_flows(cur, share_date, include_t0, category)
 
         result = []
         for i, r in enumerate(valid[:limit], 1):
@@ -328,10 +503,14 @@ def api_alerts():
             item["value"] = r["flows"][type_key]["value"]
             item["pct"] = r["flows"][type_key]["pct"]
             item["base_share"] = r["flows"][type_key]["base_share"]
+            sign, days = _streak(daily.get(r["ts_code"]))
+            item["streak"] = {"dir": sign, "days": days} if days else None
             result.append(item)
 
         return _cached_json({
             "type": type_key,
+            "category": category or "",
+            "min_amount": min_amount,
             "share_date": share_date.isoformat(),
             "quote_date": quote_date.isoformat() if quote_date else None,
             "count": len(valid),
@@ -398,7 +577,7 @@ def api_etf_detail(code):
     try:
         cur.execute("""
             SELECT ts_code, name, exchange, fund_type, is_t0,
-                   benchmark_code, benchmark_name, manager, list_date
+                   benchmark_code, benchmark_name, manager, list_date, category
             FROM flow_etf_info WHERE ts_code = %s
         """, (code,))
         info = cur.fetchone()
@@ -451,6 +630,7 @@ def api_etf_detail(code):
                 "benchmark_code": bm_code, "benchmark_name": info[6] or "其他",
                 "manager": info[7] or "",
                 "list_date": info[8].isoformat() if info[8] else None,
+                "category": info[9] or "其他",
             },
             "share_date": share_date.isoformat() if share_date else None,
             "quote_date": quote_date.isoformat() if quote_date else None,
@@ -469,6 +649,7 @@ def api_etf_detail(code):
 @bp.route("/api/benchmark/hot")
 def api_benchmark_hot():
     include_t0 = _include_t0()
+    category = _category()
     try:
         limit = max(1, min(int(request.args.get("limit", 24)), 60))
     except ValueError:
@@ -479,7 +660,8 @@ def api_benchmark_hot():
         share_date, quote_date = _latest_dates(cur)
         if not share_date:
             return _cached_json({"share_date": None, "rows": []})
-        rows = _fetch_rows(cur, share_date, quote_date, include_t0)
+        rows = _fetch_rows(cur, share_date, quote_date, include_t0,
+                           category=category)
         agg = list(_benchmark_agg(rows).values())
         agg.sort(key=lambda b: b["scale"], reverse=True)
         for b in agg:
@@ -537,6 +719,39 @@ def api_benchmark_detail(code):
         cur.execute(sql, params)
         agg["series"] = [{"date": r[0].isoformat(), "value": float(r[1])}
                          for r in cur.fetchall()]
+
+        # 日度资金流 (Δ份额 × 当日收盘)
+        flow_params = [code]
+        flow_sql = """
+            WITH d AS (
+                SELECT s.ts_code, s.trade_date, s.total_share,
+                       LAG(s.total_share) OVER (
+                           PARTITION BY s.ts_code ORDER BY s.trade_date
+                       ) AS prev
+                FROM flow_etf_share s
+                JOIN flow_etf_info i ON i.ts_code = s.ts_code
+                WHERE i.benchmark_code = %s
+        """
+        if not include_t0:
+            flow_sql += " AND i.is_t0 = FALSE"
+        if cutoff:
+            flow_sql += " AND s.trade_date >= %s"
+            flow_params.append(cutoff)
+        flow_sql += """
+            )
+            SELECT d.trade_date, SUM((d.total_share - d.prev) * q.close)
+            FROM d
+            JOIN flow_etf_quote q
+              ON q.ts_code = d.ts_code AND q.trade_date = d.trade_date
+            WHERE d.prev IS NOT NULL
+            GROUP BY d.trade_date
+            ORDER BY d.trade_date
+        """
+        cur.execute(flow_sql, flow_params)
+        agg["flow_series"] = [
+            {"date": r[0].isoformat(), "value": float(r[1])}
+            for r in cur.fetchall() if r[1] is not None
+        ]
         agg["range"] = range_key
         return _cached_json(agg)
     finally:

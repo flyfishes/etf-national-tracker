@@ -10,10 +10,14 @@
         tab: 'overview',
         includeT0: true,
         alertType: 'day',
+        alertMin: 0,
+        category: '',
+        trendDays: 90,
         benchRange: '1y',
         benchCode: null,
         detailCode: null,
         detailRange: '1y',
+        lastAlertRows: [],
     };
     const charts = {};
 
@@ -55,6 +59,25 @@
 
     function t0Param() {
         return state.includeT0 ? '1' : '0';
+    }
+
+    function categoryParam() {
+        return state.category ? '&category=' + encodeURIComponent(state.category) : '';
+    }
+
+    function exportCsv(filename, headers, rows) {
+        const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+        const lines = [headers.map(q).join(',')].concat(
+            rows.map(r => r.map(q).join(',')));
+        const blob = new Blob(['\ufeff' + lines.join('\r\n')],
+            { type: 'text/csv;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(a.href);
     }
 
     async function api(url) {
@@ -111,6 +134,98 @@
         };
     }
 
+    function axisMoney(v) {
+        return fmtMoney(v);
+    }
+
+    function trendOption(dates, flows, cums) {
+        return {
+            grid: { left: 64, right: 64, top: 38, bottom: 34 },
+            legend: {
+                data: ['每日净流入', '累计净流入'],
+                textStyle: { color: '#8fa0b8', fontSize: 11 },
+                top: 0, right: 8,
+            },
+            tooltip: {
+                trigger: 'axis',
+                backgroundColor: 'rgba(15,22,34,0.95)',
+                borderColor: 'rgba(255,255,255,0.1)',
+                textStyle: { color: '#e8eef8', fontSize: 12 },
+                valueFormatter: v => fmtMoney(v) + '元',
+            },
+            xAxis: {
+                type: 'category',
+                data: dates,
+                axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+                axisLabel: { color: '#5d6c82', fontSize: 10 },
+            },
+            yAxis: [
+                {
+                    type: 'value',
+                    splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+                    axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
+                },
+                {
+                    type: 'value',
+                    splitLine: { show: false },
+                    axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
+                },
+            ],
+            series: [
+                {
+                    name: '每日净流入',
+                    type: 'bar',
+                    barMaxWidth: 12,
+                    data: flows.map(v => ({
+                        value: v,
+                        itemStyle: { color: v >= 0 ? '#ff5d5d' : '#22c58b' },
+                    })),
+                },
+                {
+                    name: '累计净流入',
+                    type: 'line',
+                    yAxisIndex: 1,
+                    data: cums,
+                    showSymbol: false,
+                    lineStyle: { width: 2, color: '#4f8cff' },
+                    itemStyle: { color: '#4f8cff' },
+                },
+            ],
+        };
+    }
+
+    function barOption(dates, values) {
+        return {
+            grid: { left: 64, right: 20, top: 20, bottom: 34 },
+            tooltip: {
+                trigger: 'axis',
+                backgroundColor: 'rgba(15,22,34,0.95)',
+                borderColor: 'rgba(255,255,255,0.1)',
+                textStyle: { color: '#e8eef8', fontSize: 12 },
+                valueFormatter: v => fmtMoney(v) + '元',
+            },
+            xAxis: {
+                type: 'category',
+                data: dates,
+                axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+                axisLabel: { color: '#5d6c82', fontSize: 10 },
+            },
+            yAxis: {
+                type: 'value',
+                splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+                axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
+            },
+            series: [{
+                type: 'bar',
+                barMaxWidth: 10,
+                data: values.map(v => ({
+                    value: v,
+                    itemStyle: { color: v >= 0 ? '#ff5d5d' : '#22c58b' },
+                })),
+            }],
+        };
+    }
+
     // ─── 表格渲染 ───
     function rankTable(el, rows, cols) {
         if (!rows || !rows.length) {
@@ -135,11 +250,12 @@
 
     // ─── 总览 ───
     async function loadOverview() {
-        const data = await api(API + '/overview?include_t0=' + t0Param());
+        const data = await api(API + '/overview?include_t0=' + t0Param() + categoryParam());
         if (data.share_date) {
             $('#asOfDate').textContent = '份额 ' + data.share_date +
                 (data.quote_date ? ' / 行情 ' + data.quote_date : '');
         }
+        renderCoverage(data.coverage);
 
         const kpi = data.kpi;
         const grid = $('#kpiGrid');
@@ -189,12 +305,50 @@
             },
         ];
         rankTable($('#scaleTable'), data.scale_top, scaleCols);
+        loadTrend().catch(err => console.error('trend:', err));
+    }
+
+    function renderCoverage(cov) {
+        const el = $('#coverageLine');
+        if (!el) return;
+        if (!cov) { el.innerHTML = ''; return; }
+        const sh = cov.share_by_exchange || {};
+        const part = (item, label) => item
+            ? label + ' <b>' + item.count + '</b> 只' +
+              (item.first_date ? ' (自 ' + esc(item.first_date) + ')' : '')
+            : label + ' <b>0</b> 只';
+        el.innerHTML = '份额基准日 <b>' + esc(cov.share_date) + '</b>' +
+            ' · ' + part(sh.SH, '沪市') +
+            ' · ' + part(sh.SZ, '深市') +
+            (cov.quote_date
+                ? ' · 行情 <b>' + esc(cov.quote_date) + '</b> 覆盖 <b>' + cov.quote_rows + '</b> 只'
+                : '') +
+            ' · 深市份额自采集日起累积';
+    }
+
+    async function loadTrend() {
+        const data = await api(API + '/trend?days=' + state.trendDays +
+            '&include_t0=' + t0Param() + categoryParam());
+        const el = document.getElementById('trendChart');
+        if (!el) return;
+        if (!data.series || !data.series.length) {
+            if (charts.trend) { charts.trend.dispose(); delete charts.trend; }
+            el.innerHTML = '<div class="no-data">暂无趋势数据</div>';
+            return;
+        }
+        renderChart('trend', 'trendChart', trendOption(
+            data.series.map(p => p.date),
+            data.series.map(p => p.flow),
+            data.series.map(p => p.cum)
+        ));
     }
 
     // ─── 六档预警 ───
     async function loadAlerts() {
         const data = await api(API + '/alerts?type=' + state.alertType +
-            '&include_t0=' + t0Param() + '&limit=100');
+            '&include_t0=' + t0Param() + categoryParam() +
+            '&limit=100&min_amount=' + state.alertMin);
+        state.lastAlertRows = data.rows || [];
 
         $('#alertSummary').innerHTML = data.share_date
             ? '基准日 <b>' + esc(data.share_date) + '</b>' +
@@ -212,14 +366,40 @@
             { title: '基期份额', render: r => fmtShare(r.base_share) },
             { title: '份额变动', render: r => '<span class="' + cls(r.pct) + '">' + fmtPct(r.pct) + '</span>' },
             { title: '资金流(元)', render: r => '<span class="' + cls(r.value) + '"><b>' + fmtMoney(r.value) + '</b></span>' },
+            {
+                title: '连续', render: r => {
+                    if (!r.streak || !r.streak.days) return '-';
+                    return '<span class="' + (r.streak.dir > 0 ? 'up' : 'down') + '">' +
+                        r.streak.days + '日' + (r.streak.dir > 0 ? '流入' : '流出') + '</span>';
+                }
+            },
             { title: '规模', render: r => fmtMoney(r.scale) },
         ];
         rankTable($('#alertTable'), data.rows, cols);
     }
 
+    function exportAlerts() {
+        const rows = state.lastAlertRows || [];
+        if (!rows.length) return;
+        const headers = ['序号', '代码', '名称', '分类', '基准', '最新份额', '基期份额',
+            '份额变动%', '资金流(元)', '规模(元)', '连续'];
+        const data = rows.map(r => [
+            r.rank, r.ts_code, r.name, r.category || '', r.benchmark_name || '',
+            r.share == null ? '' : r.share,
+            r.base_share == null ? '' : r.base_share,
+            r.pct == null ? '' : r.pct.toFixed(2),
+            r.value == null ? '' : Math.round(r.value),
+            r.scale == null ? '' : Math.round(r.scale),
+            r.streak && r.streak.days
+                ? r.streak.days + '日' + (r.streak.dir > 0 ? '流入' : '流出') : '',
+        ]);
+        const d = new Date().toISOString().slice(0, 10);
+        exportCsv('etf_flow_alerts_' + state.alertType + '_' + d + '.csv', headers, data);
+    }
+
     // ─── 基准查询 ───
     async function loadBenchmarks() {
-        const data = await api(API + '/benchmark/hot?include_t0=' + t0Param());
+        const data = await api(API + '/benchmark/hot?include_t0=' + t0Param() + categoryParam());
         const grid = $('#benchGrid');
         if (!data.rows || !data.rows.length) {
             grid.innerHTML = '<div class="no-data">暂无数据</div>';
@@ -263,6 +443,17 @@
                 data.benchmark_name,
                 '#4f8cff'
             ));
+        }
+
+        if (data.flow_series && data.flow_series.length) {
+            renderChart('benchFlow', 'benchFlowChart', barOption(
+                data.flow_series.map(p => p.date),
+                data.flow_series.map(p => p.value)
+            ));
+        } else {
+            const el = document.getElementById('benchFlowChart');
+            if (charts.benchFlow) { charts.benchFlow.dispose(); delete charts.benchFlow; }
+            el.innerHTML = '<div class="no-data">暂无日度资金流数据</div>';
         }
 
         const cols = [
@@ -403,6 +594,38 @@
                 loadAlerts();
             });
         });
+
+        $$('#trendRange .chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                state.trendDays = parseInt(chip.dataset.days, 10);
+                $$('#trendRange .chip').forEach(c => c.classList.toggle('active', c === chip));
+                loadTrend();
+            });
+        });
+
+        $$('.category-chips .chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                state.category = chip.dataset.category || '';
+                $$('.category-chips .chip').forEach(c =>
+                    c.classList.toggle('active', (c.dataset.category || '') === state.category));
+                loadOverview();
+                if (state.tab === 'alerts') loadAlerts();
+                if (state.tab === 'benchmark') {
+                    loadBenchmarks();
+                    if (state.benchCode) loadBenchDetail(state.benchCode);
+                }
+            });
+        });
+
+        $$('#alertAmount .chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                state.alertMin = parseFloat(chip.dataset.amount) || 0;
+                $$('#alertAmount .chip').forEach(c => c.classList.toggle('active', c === chip));
+                loadAlerts();
+            });
+        });
+
+        $('#exportAlerts').addEventListener('click', exportAlerts);
 
         $$('#benchRange .chip').forEach(chip => {
             chip.addEventListener('click', () => {

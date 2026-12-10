@@ -39,7 +39,29 @@
 
     <!-- 总览 -->
     <section id="tab-overview" class="tab-pane active">
+        <div class="alert-summary" id="coverageLine"></div>
         <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="panel">
+            <div class="panel-head">
+                <h2>资金流趋势</h2>
+                <div class="chips" id="trendRange">
+                    <button class="chip" data-days="30">近 30 日</button>
+                    <button class="chip active" data-days="90">近 90 日</button>
+                    <button class="chip" data-days="365">近 1 年</button>
+                </div>
+            </div>
+            <div class="chips category-chips" id="categoryChips">
+                <button class="chip active" data-category="">全部</button>
+                <button class="chip" data-category="宽基">宽基</button>
+                <button class="chip" data-category="行业">行业</button>
+                <button class="chip" data-category="主题">主题</button>
+                <button class="chip" data-category="跨境">跨境</button>
+                <button class="chip" data-category="商品">商品</button>
+                <button class="chip" data-category="债券">债券</button>
+            </div>
+            <div id="trendChart" class="chart trend-chart"></div>
+        </div>
 
         <div class="two-col">
             <div class="panel">
@@ -81,6 +103,24 @@
                     <button class="chip" data-type="abs">上市以来</button>
                 </div>
             </div>
+            <div class="alert-tools">
+                <div class="chips category-chips" id="alertCategory">
+                    <button class="chip active" data-category="">全部</button>
+                    <button class="chip" data-category="宽基">宽基</button>
+                    <button class="chip" data-category="行业">行业</button>
+                    <button class="chip" data-category="主题">主题</button>
+                    <button class="chip" data-category="跨境">跨境</button>
+                    <button class="chip" data-category="商品">商品</button>
+                    <button class="chip" data-category="债券">债券</button>
+                </div>
+                <div class="chips" id="alertAmount">
+                    <button class="chip active" data-amount="0">全部金额</button>
+                    <button class="chip" data-amount="10000000">≥1000万</button>
+                    <button class="chip" data-amount="50000000">≥5000万</button>
+                    <button class="chip" data-amount="100000000">≥1亿</button>
+                </div>
+                <button class="btn-export" id="exportAlerts">导出 CSV</button>
+            </div>
             <div class="alert-summary" id="alertSummary"></div>
             <div class="table-wrap"><table id="alertTable"></table></div>
         </div>
@@ -105,7 +145,16 @@
                 </div>
             </div>
             <div class="alert-summary" id="benchSummary"></div>
+            <div class="panel-subhead">
+                <h3>份额走势</h3>
+                <span class="hint">基准下 ETF 合计份额</span>
+            </div>
             <div id="benchChart" class="chart"></div>
+            <div class="panel-subhead">
+                <h3>日度资金流</h3>
+                <span class="hint">Δ份额 × 当日收盘</span>
+            </div>
+            <div id="benchFlowChart" class="chart"></div>
             <div class="table-wrap"><table id="benchTable"></table></div>
         </div>
     </section>

@@ -9,13 +9,21 @@ CREATE TABLE IF NOT EXISTS flow_etf_info (
     is_t0          BOOLEAN NOT NULL DEFAULT FALSE,
     benchmark_code VARCHAR(32),
     benchmark_name VARCHAR(80),
+    category       VARCHAR(16) NOT NULL DEFAULT '其他',
     manager        VARCHAR(80),
     list_date      DATE,
     updated_at     TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+-- 兼容已存在的旧表
+ALTER TABLE flow_etf_info
+    ADD COLUMN IF NOT EXISTS category VARCHAR(16) NOT NULL DEFAULT '其他';
+
 CREATE INDEX IF NOT EXISTS idx_flow_info_benchmark
     ON flow_etf_info (benchmark_code);
+
+CREATE INDEX IF NOT EXISTS idx_flow_info_category
+    ON flow_etf_info (category);
 
 -- 每日份额 (上交所按日可回填 3 年, 深交所自上线日起逐日累积)
 CREATE TABLE IF NOT EXISTS flow_etf_share (

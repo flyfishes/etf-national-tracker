@@ -269,6 +269,30 @@ td .badge {
 /* ─── Chart ─── */
 .chart { width: 100%; height: 340px; }
 #benchChart { height: 320px; margin-bottom: 14px; }
+#benchFlowChart { height: 260px; margin-bottom: 14px; }
+.trend-chart { height: 300px; }
+
+/* ─── 分类筛选 / 工具栏 ─── */
+.category-chips { margin-bottom: 6px; }
+.alert-tools {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+.btn-export {
+    margin-left: auto;
+    background: rgba(79, 140, 255, 0.12);
+    border: 1px solid rgba(79, 140, 255, 0.4);
+    color: #9fc0ff; font-size: 0.78rem;
+    padding: 5px 12px; border-radius: 7px; cursor: pointer;
+    transition: all .18s;
+}
+.btn-export:hover { background: rgba(79, 140, 255, 0.22); }
+.panel-subhead {
+    display: flex; align-items: baseline; justify-content: space-between;
+    margin: 4px 0 6px;
+}
+.panel-subhead h3 { font-size: 0.92rem; font-weight: 600; }
+.panel-subhead .hint { font-size: 0.72rem; color: var(--f-text-mute); }
 
 /* ─── Modal ─── */
 .modal-mask {
