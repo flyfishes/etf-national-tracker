@@ -15,7 +15,9 @@ import sys
 import re
 import atexit
 import logging
+import queue
 import threading
+import time
 import subprocess
 from datetime import datetime, date, timedelta
 
@@ -44,6 +46,7 @@ TASK_SCRIPTS = {
 OUTPUT_LIMIT = 200000      # 入库 output 最大字符数
 RUN_OUTPUT_LIMIT = 2000    # 列表接口 output 截断长度
 RUN_SUBPROCESS_TIMEOUT = 6 * 3600  # 单个采集进程最长 6 小时
+OUTPUT_FLUSH_INTERVAL = 2.0        # 运行中日志回写间隔(秒)
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 DATE_RE = re.compile(r"^\d{8}$")
@@ -202,49 +205,24 @@ def _running_ids():
 
 # ─── 任务执行 ─────────────────────────────────────────────────
 
-def _execute_run(task_key, run_id, cmd):
-    """后台线程: 执行采集脚本并把结果写回 task_run"""
-    output = ""
-    exit_code = None
-    status = "failed"
-    try:
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUNBUFFERED"] = "1"
-        proc = subprocess.run(
-            cmd,
-            cwd=PROJECT_ROOT,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=RUN_SUBPROCESS_TIMEOUT,
-        )
-        output = proc.stdout or ""
-        exit_code = proc.returncode
-        status = "success" if exit_code == 0 else "failed"
-    except subprocess.TimeoutExpired as e:
-        output = (e.stdout or "")
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        output += "\n[超时] 采集进程超过 %d 秒, 已终止" % RUN_SUBPROCESS_TIMEOUT
-    except Exception as e:
-        output = "[执行异常] %s: %s" % (type(e).__name__, e)
-
-    if len(output) > OUTPUT_LIMIT:
-        output = output[:OUTPUT_LIMIT]
-
+def _persist_run(run_id, status, exit_code, output, finished):
+    """把运行状态与已采集日志写回 task_run; finished 时同时写入结束时间"""
     conn = None
     try:
         conn = _get_db()
         cur = conn.cursor()
-        cur.execute("""
-            UPDATE task_run
-            SET status = %s, exit_code = %s, output = %s, finished_at = NOW()
-            WHERE id = %s
-        """, (status, exit_code, output, run_id))
+        if finished:
+            cur.execute("""
+                UPDATE task_run
+                SET status = %s, exit_code = %s, output = %s, finished_at = NOW()
+                WHERE id = %s
+            """, (status, exit_code, output, run_id))
+        else:
+            cur.execute("""
+                UPDATE task_run
+                SET status = %s, exit_code = %s, output = %s
+                WHERE id = %s
+            """, (status, exit_code, output, run_id))
         conn.commit()
     except Exception:
         if conn is not None:
@@ -253,6 +231,99 @@ def _execute_run(task_key, run_id, cmd):
     finally:
         if conn is not None:
             _release_db(conn)
+
+
+def _execute_run(task_key, run_id, cmd):
+    """后台线程: 执行采集脚本, 运行中按固定间隔回写日志, 结束后回写状态
+
+    日志边跑边入库, 明细页在任务运行期间即可看到进度;
+    进程被重启/终止时也能保留中断前已产生的日志。
+    """
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            bufsize=1,
+        )
+    except Exception as e:
+        _persist_run(run_id, "failed", -1,
+                     "[执行异常] %s: %s" % (type(e).__name__, e), True)
+        return
+
+    lines = []
+    chars = 0
+    truncated = False
+    status = "running"
+    exit_code = None
+    pipe_queue = queue.Queue()
+
+    def _reader(pipe):
+        try:
+            for line in pipe:
+                pipe_queue.put(line)
+        except Exception as e:  # 读取异常也要唤醒主循环
+            pipe_queue.put("[读取输出异常] %s: %s\n" % (type(e).__name__, e))
+        finally:
+            pipe_queue.put(None)
+
+    threading.Thread(target=_reader, args=(proc.stdout,), daemon=True,
+                     name="task-reader-%s" % run_id).start()
+
+    def _append(line):
+        nonlocal chars, truncated
+        if chars >= OUTPUT_LIMIT:
+            truncated = True
+            return
+        lines.append(line)
+        chars += len(line)
+        if chars >= OUTPUT_LIMIT:
+            truncated = True
+
+    started = time.monotonic()
+    last_flush = started
+    while True:
+        try:
+            line = pipe_queue.get(timeout=0.5)
+        except queue.Empty:
+            line = ""
+        if line is None:
+            break
+        if line:
+            _append(line)
+
+        now = time.monotonic()
+        if now - started > RUN_SUBPROCESS_TIMEOUT:
+            proc.kill()
+            _append("\n[超时] 采集进程超过 %d 秒, 已终止\n" % RUN_SUBPROCESS_TIMEOUT)
+            status, exit_code = "failed", -1
+            break
+        if line and now - last_flush >= OUTPUT_FLUSH_INTERVAL:
+            _persist_run(run_id, "running", None, "".join(lines), False)
+            last_flush = now
+
+    if status == "running":
+        try:
+            exit_code = proc.wait(timeout=60)
+            status = "success" if exit_code == 0 else "failed"
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            status, exit_code = "failed", -1
+            _append("\n[超时] 采集进程未按预期退出, 已强制终止\n")
+
+    output = "".join(lines)
+    if truncated:
+        output += "\n[输出超过 %d 字符上限, 后续内容已省略]\n" % OUTPUT_LIMIT
+    _persist_run(run_id, status, exit_code, output, True)
 
 
 def _start_run(task_key, trigger, params=None):
@@ -617,6 +688,7 @@ def api_run_detail(run_id):
 
     started_at, finished_at = r[8], r[9]
     duration = int((finished_at - started_at).total_seconds()) if started_at and finished_at else None
+    output = r[7] or ""
     return _json({
         "id": r[0],
         "task_key": r[1],
@@ -625,7 +697,10 @@ def api_run_detail(run_id):
         "command": r[4],
         "status": r[5],
         "exit_code": r[6],
-        "output": r[7] or "",
+        "output": output,
+        "output_lines": len(output.splitlines()),
+        "output_chars": len(output),
+        "truncated": len(output) >= OUTPUT_LIMIT,
         "started_at": _iso(started_at),
         "finished_at": _iso(finished_at),
         "duration": duration,

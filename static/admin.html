@@ -293,7 +293,10 @@
     <section class="card">
         <div class="card-header">
             <div class="card-title"><span class="emoji">🧾</span>执行日志</div>
-            <div class="header-meta"><span id="runCount">-</span></div>
+            <div class="header-meta">
+                <span class="run-hint">点击任意一行查看明细</span>
+                <span id="runCount">-</span>
+            </div>
         </div>
         <div class="table-wrapper">
             <table class="runs-table">
@@ -315,6 +318,26 @@
         </div>
     </section>
 </div>
+
+<!-- 运行明细弹窗 -->
+<div class="run-modal-mask hidden" id="runModal">
+    <div class="run-modal">
+        <div class="run-modal-head">
+            <h3 id="runModalTitle">运行明细</h3>
+            <button class="run-modal-close" id="runModalClose" type="button" title="关闭">&times;</button>
+        </div>
+        <div class="run-modal-meta" id="runModalMeta"></div>
+        <div class="run-modal-loghead">
+            <span>执行日志</span>
+            <div class="run-modal-tools">
+                <span class="run-modal-state" id="runModalLogState"></span>
+                <button class="btn" id="runModalCopy" type="button">复制日志</button>
+            </div>
+        </div>
+        <pre class="run-modal-log" id="runModalLog">-</pre>
+    </div>
+</div>
+
 <script src="/js/admin.js"></script>
 </body>
 </html>

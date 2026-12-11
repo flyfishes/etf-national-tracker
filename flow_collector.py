@@ -3,8 +3,8 @@ ETF 资金流看板 — 全市场 ETF 份额 / 行情采集
 
 数据来源:
 - 沪市份额: 上交所官方接口 (按日期批量返回全市场, 可回填历史)
-- 深市份额: 深交所 ETF 列表 (仅当前快照, 自上线日起逐日累积)
-- 全市场行情: 东方财富 clist 批量报价
+- 深市份额: 深交所 ETF 基金规模报表 (可回填历史, 日度累积)
+- 全市场行情: 东方财富 clist 批量报价 (直连/代理池多通道, 被拦截时新浪批量兜底)
 - 基金元数据: 新浪基金概况 (业绩比较基准 / 管理人 / 成立日期)
 
 用法:
@@ -13,6 +13,7 @@ ETF 资金流看板 — 全市场 ETF 份额 / 行情采集
     python flow_collector.py --init --years 2
     python flow_collector.py --init --skip-backfill   # 只采快照和元数据
     python flow_collector.py --backfill-quotes        # 回填近 3 年日线行情 (新浪)
+    python flow_collector.py --backfill-sz-shares     # 回填近 3 年深市份额 (深交所基金规模)
 """
 import os
 import re
@@ -22,7 +23,9 @@ import json
 import random
 import argparse
 import hashlib
+import threading
 from datetime import datetime, date, timedelta
+from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
@@ -40,6 +43,13 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_FILE = os.path.join(PROJECT_ROOT, "flow_schema.sql")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+# 反爬: 多 UA 轮换, 降低单一指纹被识别的概率
+UA_LIST = (
+    UA,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0 Safari/537.36 Edg/119.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+)
 EM_REFERER = "https://quote.eastmoney.com/"
 SZSE_REFERER = "https://www.szse.cn/"
 SINA_REFERER = "https://stock.finance.sina.com.cn/"
@@ -48,13 +58,6 @@ REQUEST_TIMEOUT = 30
 RETRY = 3
 SLEEP = 0.8
 
-_session = None
-
-
-def _new_session():
-    s = requests.Session()
-    s.trust_env = True
-    return s
 
 # ─── 基准指数识别规则 (按特异性从高到低) ─────────────────────
 BENCHMARK_RULES = [
@@ -245,23 +248,114 @@ def _num(v):
         return None
 
 
-def _get(url, headers, timeout=REQUEST_TIMEOUT):
-    global _session
-    if _session is None:
-        _session = _new_session()
-    last = None
-    for i in range(RETRY + 1):
+# 代理运行时评分: 成功优先、连续失败熔断 (免费代理存活时间短)
+_proxy_stat = {}
+_host_fail = {}
+PROXY_DEAD_COOLDOWN = 600   # 连续失败后冷却秒数
+PROXY_FAIL_LIMIT = 2        # 连续失败多少次判定为不可用
+HOST_BLOCK_AFTER = 3        # 直连连续失败多少次后本次运行跳过直连
+
+
+def _proxy_ok(p):
+    st = _proxy_stat.setdefault(p, {"ok": 0, "fail": 0, "dead_until": 0})
+    st["ok"] += 1
+    st["fail"] = 0
+
+
+def _proxy_fail(p):
+    st = _proxy_stat.setdefault(p, {"ok": 0, "fail": 0, "dead_until": 0})
+    st["fail"] += 1
+    if st["fail"] >= PROXY_FAIL_LIMIT:
+        st["dead_until"] = time.time() + PROXY_DEAD_COOLDOWN
+
+
+def _pick_proxies(cap=None, n=3):
+    """按运行时评分挑代理: 成功过的优先, 冷却中的跳过 (全冷却时回退)"""
+    now = time.time()
+    cands = _proxy_candidates(cap)
+    live = [p for p in cands
+            if _proxy_stat.get(p, {}).get("dead_until", 0) <= now]
+    if not live:
+        live = cands
+    random.shuffle(live)
+    live.sort(key=lambda p: (-_proxy_stat.get(p, {}).get("ok", 0),
+                             _proxy_stat.get(p, {}).get("fail", 0)))
+    return live[:n]
+
+
+def _transport_chain(url):
+    """请求通道: 直连 -> 系统代理 -> 目标站点可用的代理 (应对封 IP / 反爬)
+
+    直连连续失败 HOST_BLOCK_AFTER 次后, 本次运行内跳过直连/系统代理通道
+    (如深交所对本机网络级封禁), 避免每页都白等。
+    """
+    host = urlparse(url).netloc
+    chain = []
+    if _host_fail.get(host, 0) < HOST_BLOCK_AFTER:
+        chain.append({"name": "直连", "proxies": None, "trust_env": False})
+        chain.append({"name": "系统代理", "proxies": None, "trust_env": True})
+    for p in _pick_proxies(_cap_of(url), 3):
+        chain.append({"name": "代理 %s" % p,
+                      "proxies": {"http": p, "https": p}, "trust_env": False})
+    if not chain:
+        chain.append({"name": "直连", "proxies": None, "trust_env": False})
+    return chain
+
+
+def _fetch_once(url, headers, timeout, proxies=None, trust_env=False):
+    """单次请求, 带硬超时
+
+    socks 代理握手偶尔不遵守 requests 的 timeout, 用线程 join 兜底;
+    超时直接放弃该连接 (不 close, 避免阻塞在连接池锁上), 防止卡死采集流程。
+    """
+    session = requests.Session()
+    session.trust_env = trust_env
+    if proxies:
+        session.proxies = proxies
+    box = {}
+
+    def run():
         try:
-            return _session.get(url, headers=headers, timeout=timeout, verify=False)
-        except Exception as e:
-            last = e
-            # 代理连接被重置时换一个 session 再试
+            box["r"] = session.get(url, headers=headers, timeout=timeout, verify=False)
+        except Exception as exc:
+            box["e"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(timeout + 3)
+    if th.is_alive():
+        raise TimeoutError("request timeout after %ss" % (timeout + 3))
+    session.close()
+    if "e" in box:
+        raise box["e"]
+    return box["r"]
+
+
+def _get(url, headers, timeout=REQUEST_TIMEOUT):
+    """逐级兜底请求: 直连 -> 系统代理 -> 目标站点可用的代理
+
+    每次重试重新挑选代理, 并按结果更新代理评分 (成功优先, 连续失败冷却)。
+    """
+    host = urlparse(url).netloc
+    last = None
+    for attempt in range(RETRY + 1):
+        for ch in _transport_chain(url):
             try:
-                _session.close()
-            except Exception:
-                pass
-            _session = _new_session()
-            time.sleep(2 + i * 3 + random.random())
+                # 代理通道用短超时, 避免个别死代理拖慢整轮
+                r = _fetch_once(url, headers,
+                                min(timeout, PROXY_TEST_TIMEOUT + 8)
+                                if ch["proxies"] else timeout,
+                                ch["proxies"], ch["trust_env"])
+                if ch["proxies"]:
+                    _proxy_ok(ch["proxies"]["http"])
+                return r
+            except Exception as e:
+                if ch["proxies"]:
+                    _proxy_fail(ch["proxies"]["http"])
+                elif not ch["trust_env"]:
+                    _host_fail[host] = _host_fail.get(host, 0) + 1
+                last = e
+        time.sleep(2 + attempt * 3 + random.random())
     raise last
 
 
@@ -288,38 +382,250 @@ def exchange_of(code):
     return "SH" if code.startswith("5") else "SZ"
 
 
-# ─── 行情: 东方财富全市场 clist ──────────────────────────────
+# ─── 行情: 东方财富全市场 clist (多通道 + 代理池 + 新浪兜底) ──
+
+EM_QUOTE_URL = (
+    "{scheme}://push2.eastmoney.com/api/qt/clist/get?"
+    "pn={page}&pz=100&po=0&np=1&fltt=2&invt=2&fid=f12"
+    "&fs=b:MK0021,b:MK0022,b:MK0023,b:MK0024"
+    "&fields=f2,f3,f6,f12,f14,f18"
+)
+SINA_HQ_URL = "https://hq.sinajs.cn/list={codes}"
+SINA_BATCH = 800           # 新浪批量行情单次代码数
+CHANNEL_MAX_FAILS = 2      # 通道连续失败页数, 超过则本次运行内停用
+
+PROXY_SOURCE_URLS = (
+    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/"
+    "proxies/protocols/http/data.txt",
+    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/"
+    "proxies/protocols/socks5/data.txt",
+    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/"
+    "proxies/protocols/socks4/data.txt",
+)
+PROXY_TEST_TIMEOUT = 6      # 单个代理实测超时
+PROXY_CACHE_FILE = os.path.join(PROJECT_ROOT, ".flow_proxy_pool.json")
+PROXY_CACHE_AGE = 4 * 3600  # 实测结果 4 小时内复用 (同 proxy_manager 的文件时效)
+PROXY_TARGETS = {
+    "em": {
+        "url": EM_QUOTE_URL.format(scheme="https", page=1).replace("pz=100", "pz=1"),
+        "referer": "https://quote.eastmoney.com/",
+    },
+    "szse": {
+        "url": ("https://www.szse.cn/api/report/ShowReport/data?"
+                "SHOWTYPE=JSON&CATALOGID=1945&TABKEY=tab1&PAGENO=1"),
+        "referer": SZSE_REFERER,
+    },
+}
+_proxy_list = None
+_proxy_pool = None
+_proxy_pool_logged = False
+
+
+def _load_proxy_list():
+    """显式代理: FLOW_PROXY_URLS(逗号分隔) 或 FLOW_PROXY_FILE(每行一个)
+
+    代理格式 host:port 或 http://host:port; 未配置时返回空列表。
+    """
+    global _proxy_list
+    if _proxy_list is not None:
+        return _proxy_list
+    raw = []
+    urls = os.environ.get("FLOW_PROXY_URLS", "")
+    if urls:
+        raw += [x.strip() for x in urls.split(",") if x.strip()]
+    path = os.environ.get("FLOW_PROXY_FILE", "")
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            raw += [ln.strip() for ln in f
+                    if ln.strip() and not ln.strip().startswith("#")]
+    proxies = []
+    for p in raw:
+        if "://" not in p:
+            p = "http://" + p
+        if p not in proxies:
+            proxies.append(p)
+    _proxy_list = proxies
+    return _proxy_list
+
+
+def _proxy_cache_load():
+    """返回 (代理池, 缓存时间戳); 文件不存在/损坏时返回 ([], 0)"""
+    try:
+        with open(PROXY_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("pool") or [], float(data.get("ts") or 0)
+    except Exception:
+        return [], 0
+
+
+def _proxy_cache_save(pool):
+    try:
+        with open(PROXY_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "pool": pool}, f)
+    except Exception as e:
+        log("代理池缓存写入失败: %s" % type(e).__name__)
+
+
+def _proxy_probe(p):
+    """单个代理实测: 分别验证能否取到东财行情 / 深交所报表"""
+    caps = []
+    for cap, spec in PROXY_TARGETS.items():
+        try:
+            r = _fetch_once(spec["url"],
+                            {"User-Agent": random.choice(UA_LIST),
+                             "Referer": spec["referer"]},
+                            PROXY_TEST_TIMEOUT, {"http": p, "https": p}, False)
+            if cap == "em":
+                ok = bool((r.json().get("data") or {}).get("diff"))
+            else:
+                tabs = r.json() or []
+                ok = bool(tabs and tabs[0].get("data"))
+            if ok:
+                caps.append(cap)
+        except Exception:
+            pass
+    return {"url": p, "caps": caps} if caps else None
+
+
+def _refresh_proxy_pool(force=False):
+    """实时拉取最新免费代理并实测 (参考 proxy_manager.py 的加载+校验逻辑)
+
+    FLOW_PROXY_AUTO=0 可关闭; FLOW_PROXY_SAMPLE 抽样数(默认 200);
+    FLOW_PROXY_MAX 每目标保留数(默认 10); FLOW_PROXY_WORKERS 并发(默认 40)。
+    实测结果写 PROXY_CACHE_FILE 缓存 4 小时, FLOW_PROXY_REFRESH=1 强制刷新。
+    """
+    global _proxy_pool, _proxy_pool_logged
+    if _proxy_pool:
+        return _proxy_pool
+    if os.environ.get("FLOW_PROXY_REFRESH", "") in ("1", "true", "yes"):
+        force = True
+    cached, ts = _proxy_cache_load()
+    if cached and not force:
+        _proxy_pool = cached
+        if not _proxy_pool_logged:
+            log("代理池: 复用缓存 %d 只 (%.1f 小时前实测)"
+                % (len(cached), (time.time() - ts) / 3600.0))
+            _proxy_pool_logged = True
+        return _proxy_pool
+    if os.environ.get("FLOW_PROXY_AUTO", "1") not in ("1", "true", "yes"):
+        _proxy_pool = cached
+        return _proxy_pool
+
+    raw = []
+    for src in PROXY_SOURCE_URLS:
+        try:
+            r = _get_direct(src, {"User-Agent": UA}, timeout=20)
+            raw += r.text.split()
+        except Exception as e:
+            log("代理源拉取失败 (%s): %s" % (src.split("/")[-1], type(e).__name__))
+    proxies = []
+    for p in raw:
+        p = p if "://" in p else "http://" + p
+        if p not in proxies:
+            proxies.append(p)
+    if not proxies:
+        log("代理池: 代理源为空, 仅走直连")
+        _proxy_pool = cached
+        return _proxy_pool
+
+    sample_n = min(len(proxies), int(os.environ.get("FLOW_PROXY_SAMPLE", "200")))
+    keep = int(os.environ.get("FLOW_PROXY_MAX", "6"))
+    workers = int(os.environ.get("FLOW_PROXY_WORKERS", "40"))
+    found = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for res in pool.map(_proxy_probe, random.sample(proxies, sample_n)):
+            if res:
+                found.append(res)
+    found.sort(key=lambda x: -len(x["caps"]))
+    pool = found[:keep * 2]
+    log("代理池: 候选 %d 只, 实测可用 %d 只 (东财 %d / 深交所 %d)" % (
+        sample_n, len(pool),
+        sum(1 for x in pool if "em" in x["caps"]),
+        sum(1 for x in pool if "szse" in x["caps"])))
+    if pool:
+        _proxy_cache_save(pool)
+        _proxy_pool = pool
+    else:
+        _proxy_pool = cached
+    return _proxy_pool
+
+
+def _proxy_candidates(cap=None):
+    """可用代理: 显式配置优先, 否则用实时代理池; cap 按目标站点筛选"""
+    explicit = _load_proxy_list()
+    if explicit:
+        return explicit
+    return [x["url"] for x in _refresh_proxy_pool()
+            if not cap or cap in x["caps"]]
+
+
+def _cap_of(url):
+    if "szse.cn" in url:
+        return "szse"
+    if "eastmoney.com" in url:
+        return "em"
+    return None
+
+
+def _quote_channels():
+    """行情请求通道: 直连 https -> 直连 http -> 东财可用的代理"""
+    chans = [
+        {"name": "直连https", "proxies": None, "scheme": "https"},
+        {"name": "直连http", "proxies": None, "scheme": "http"},
+    ]
+    for p in _proxy_candidates("em"):
+        chans.append({"name": "代理 %s" % p, "proxies": {"http": p, "https": p},
+                      "scheme": "https"})
+    return chans
+
+
+def _request_page(channel, page, headers):
+    """按指定通道请求一页行情 (独立 session, 不走系统代理)"""
+    url = EM_QUOTE_URL.format(scheme=channel["scheme"], page=page)
+    timeout = PROXY_TEST_TIMEOUT + 6 if channel["proxies"] else REQUEST_TIMEOUT
+    return _fetch_once(url, headers, timeout, channel["proxies"], False)
+
 
 def fetch_em_quotes():
-    """返回 {code: {name, close, pct_chg, amount}}"""
+    """返回 {code: {name, close, pct_chg, amount}}
+
+    反爬处理: 每页在可用通道间轮换 (直连https/直连http/代理池), 失败通道
+    连续失败 CHANNEL_MAX_FAILS 页后本次运行停用; UA 随机轮换。
+    """
     headers = {
-        "User-Agent": UA,
         "Referer": "https://quote.eastmoney.com/center/gridlist.html",
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
+    channels = _quote_channels()
+    fails = {c["name"]: 0 for c in channels}
     out = {}
     page = 1
     while page <= 40:
-        url = (
-            "https://push2.eastmoney.com/api/qt/clist/get?"
-            f"pn={page}&pz=100&po=0&np=1&fltt=2&invt=2&fid=f12"
-            "&fs=b:MK0021,b:MK0022,b:MK0023,b:MK0024"
-            "&fields=f2,f3,f6,f12,f14,f18"
-        )
         items = None
-        for attempt in range(4):
-            try:
-                r = _get(url, headers)
-                data = r.json().get("data") or {}
-                items = data.get("diff") or []
-                total = data.get("total") or 0
+        total = 0
+        for ch in channels:
+            if fails[ch["name"]] >= CHANNEL_MAX_FAILS:
+                continue
+            for attempt in range(2):
+                h = dict(headers)
+                h["User-Agent"] = random.choice(UA_LIST)
+                try:
+                    r = _request_page(ch, page, h)
+                    data = r.json().get("data") or {}
+                    items = data.get("diff") or []
+                    total = data.get("total") or 0
+                    break
+                except Exception as e:
+                    if attempt == 1:
+                        fails[ch["name"]] += 1
+                        log("  行情通道 %s 第 %d 页失败: %s" % (
+                            ch["name"], page, type(e).__name__))
+                    time.sleep(0.5 + attempt + random.random())
+            if items is not None:
                 break
-            except Exception as e:
-                log("  行情第 %d 页第 %d 次失败: %s" % (page, attempt + 1, type(e).__name__))
-                time.sleep(2 + attempt * 2 + random.random())
         if items is None:
-            log("  行情第 %d 页最终失败, 停止抓取" % page)
+            log("  行情第 %d 页所有通道失败, 停止抓取" % page)
             break
         if not items:
             break
@@ -341,38 +647,95 @@ def fetch_em_quotes():
     return out
 
 
+def fetch_sina_quotes(codes):
+    """新浪批量行情兜底: 返回 {code: {name, close, pct_chg, amount}}
+
+    字段: 名称,今开,昨收,现价,最高,最低,买一,卖一,成交量(股),成交额(元),...
+    """
+    out = {}
+    codes = list(codes)
+    for start in range(0, len(codes), SINA_BATCH):
+        batch = codes[start:start + SINA_BATCH]
+        symbols = ",".join(("sh" if exchange_of(c) == "SH" else "sz") + c
+                           for c in batch)
+        try:
+            r = _get_direct(SINA_HQ_URL.format(codes=symbols),
+                            {"User-Agent": UA,
+                             "Referer": "https://finance.sina.com.cn/"})
+            text = r.content.decode("gbk", errors="replace")
+        except Exception as e:
+            log("  新浪行情第 %d 批失败: %s" % (start // SINA_BATCH + 1,
+                                          type(e).__name__))
+            continue
+        for line in text.splitlines():
+            m = re.match(r'var hq_str_(?:sh|sz)(\d{6})="([^"]*)"', line.strip())
+            if not m:
+                continue
+            code, body = m.group(1), m.group(2)
+            parts = body.split(",")
+            if len(parts) < 10 or not parts[0]:
+                continue
+            close = _num(parts[3])
+            prev = _num(parts[2])
+            if close is None:
+                continue
+            pct = ((close - prev) / prev * 100) if (prev) else None
+            out[code] = {
+                "name": clean_text(parts[0]),
+                "close": close,
+                "pct_chg": pct,
+                "amount": _num(parts[9]),
+            }
+        time.sleep(SLEEP)
+    log("新浪行情兜底: %d 只" % len(out))
+    return out
+
+
 # ─── 份额: 深交所 ETF 列表 ──────────────────────────────────
 
+SZSE_DAILY_URL = ("https://www.szse.cn/api/report/ShowReport/data?"
+                  "SHOWTYPE=JSON&CATALOGID=1945&TABKEY=tab1&PAGENO=%d")
+SZSE_WORKERS = 6
+
+
+def _parse_szse_tab(tab, out):
+    for row in tab.get("data") or []:
+        code = clean_code(row.get("sys_key"))
+        share = _num(row.get("dqgm"))
+        if not code or share is None:
+            continue
+        out[code] = {
+            "name": clean_text(row.get("kzjcurl")),
+            "share": share * 10000,   # 万份 -> 份
+            "manager": clean_text(row.get("glrmc")),
+        }
+
+
 def fetch_szse_shares():
-    """返回 {code: {name, share, manager}}; 仅当前快照"""
+    """返回 {code: {name, share, manager}}; 当前快照 (多页并发, 走代理通道)"""
+    headers = {"User-Agent": UA, "Referer": SZSE_REFERER}
+    try:
+        first = _get(SZSE_DAILY_URL % 1, headers).json()[0]
+    except Exception as e:
+        log("深交所第 1 页失败: %s" % e)
+        log("深交所份额: 0 只")
+        return {}
+    pagecount = min(int((first.get("metadata") or {}).get("pagecount") or 1), 200)
     out = {}
-    page = 1
-    pagecount = 1
-    while page <= pagecount and page <= 200:
-        url = (
-            "https://www.szse.cn/api/report/ShowReport/data?"
-            "SHOWTYPE=JSON&CATALOGID=1945&TABKEY=tab1&PAGENO=%d" % page
-        )
+    _parse_szse_tab(first, out)
+
+    def load(page):
         try:
-            r = _get(url, {"User-Agent": UA, "Referer": SZSE_REFERER})
-            j = r.json()[0]
+            return _get(SZSE_DAILY_URL % page, headers).json()[0]
         except Exception as e:
             log("深交所第 %d 页失败: %s" % (page, e))
-            break
-        meta = j.get("metadata") or {}
-        pagecount = int(meta.get("pagecount") or 1)
-        for row in j.get("data") or []:
-            code = clean_code(row.get("sys_key"))
-            share = _num(row.get("dqgm"))
-            if not code or share is None:
-                continue
-            out[code] = {
-                "name": clean_text(row.get("kzjcurl")),
-                "share": share * 10000,   # 万份 -> 份
-                "manager": clean_text(row.get("glrmc")),
-            }
-        page += 1
-        time.sleep(SLEEP)
+            return None
+
+    if pagecount > 1:
+        with ThreadPoolExecutor(max_workers=SZSE_WORKERS) as pool:
+            for tab in pool.map(load, range(2, pagecount + 1)):
+                if tab:
+                    _parse_szse_tab(tab, out)
     log("深交所份额: %d 只" % len(out))
     return out
 
@@ -526,6 +889,19 @@ def collect_snapshot(conn):
     szse_date = latest_trading_date(conn)
     szse_shares = fetch_szse_shares()
 
+    # 行情兜底: 东财反爬拦截时, 用新浪批量行情补齐缺失代码
+    cur0 = conn.cursor()
+    cur0.execute("SELECT ts_code FROM flow_etf_info")
+    known_codes = {r[0] for r in cur0.fetchall()}
+    cur0.close()
+    conn.commit()   # 结束只读事务, 避免抓取期间持有表锁
+    expected_codes = known_codes | set(sse_shares) | set(szse_shares) | set(quotes)
+    if expected_codes and len(quotes) < len(expected_codes) * 0.8:
+        missing = [c for c in expected_codes if c not in quotes]
+        log("东财行情覆盖不足 (%d/%d), 新浪补齐 %d 只" % (
+            len(quotes), len(expected_codes), len(missing)))
+        quotes.update(fetch_sina_quotes(missing))
+
     # 1) ETF 基础信息 (先用名称启发式, 后续由新浪元数据覆盖)
     info_rows = {}
     for code, q in quotes.items():
@@ -587,7 +963,11 @@ def collect_snapshot(conn):
             if q["close"] is None:
                 continue
             quote_rows.append((code, now.date(), q["close"], q["pct_chg"], q["amount"], q["close"]))
-        if quote_rows:
+        expected = max(len(expected_codes), len(info_rows))
+        if quote_rows and expected and len(quote_rows) < expected * 0.6:
+            # 覆盖度保护: 部分快照会把成交额/涨跌家数拉低, 宁可保留上一交易日
+            log("行情快照: 覆盖不足 (%d/%d), 跳过当日写入" % (len(quote_rows), expected))
+        elif quote_rows:
             execute_values(cur, """
                 INSERT INTO flow_etf_quote (ts_code, trade_date, close, pct_chg, amount, iopv)
                 VALUES %s
@@ -743,6 +1123,118 @@ def backfill_quotes(conn, years=3, workers=4, min_rows=200):
     log("行情回填完成: 成功 %d 只, 失败 %d 只" % (ok, fail))
 
 
+# ─── 深市份额回填 (深交所基金规模报表) ──────────────────────
+
+SZSE_SHARE_URL = (
+    "https://www.szse.cn/api/report/ShowReport/data?"
+    "SHOWTYPE=JSON&CATALOGID=scsj_fund_jjgm&jjlb=ETF"
+    "&txtStart={beg}&txtEnd={end}&PAGENO={page}"
+)
+
+
+def fetch_szse_share_page(beg, end, page):
+    """深交所 ETF 基金规模报表单页; 返回 ([(date, code, share)], pagecount)"""
+    r = _get(SZSE_SHARE_URL.format(beg=beg, end=end, page=page),
+             {"User-Agent": UA, "Referer": SZSE_REFERER}, timeout=40)
+    tabs = r.json() or []
+    if not tabs:
+        return [], 0
+    tab = tabs[0]
+    meta = tab.get("metadata") or {}
+    rows = []
+    for it in tab.get("data") or []:
+        d = _parse_date(it.get("size_date"))
+        code = clean_code(it.get("fund_code"))
+        size = _num(it.get("current_size"))
+        if d is not None and code and size is not None:
+            rows.append((d, code, size * 10000))  # current_size 单位: 万份
+    return rows, int(meta.get("pagecount") or 0)
+
+
+def _month_windows(start, end):
+    """按自然月切分 [start, end]"""
+    cur = date(start.year, start.month, 1)
+    while cur <= end:
+        nxt = date(cur.year + (cur.month == 12), cur.month % 12 + 1, 1)
+        yield max(cur, start), min(nxt - timedelta(days=1), end)
+        cur = nxt
+
+
+def backfill_szse_shares(conn, years=3, workers=6):
+    """回填深市 ETF 历史份额; 按月分批, 以交易日历判断月份是否已完成 (可断点续跑)"""
+    cur = conn.cursor()
+    start = date.today() - timedelta(days=365 * years + 15)
+    end = date.today()
+
+    # 交易日历 (以上交所行情日期为准) 与已有深市份额日期对比
+    cur.execute("""
+        SELECT date_trunc('month', trade_date)::date AS m,
+               COUNT(DISTINCT trade_date)
+        FROM flow_etf_quote WHERE trade_date >= %s GROUP BY m
+    """, (start,))
+    calendar = {r[0]: r[1] for r in cur.fetchall()}
+    cur.execute("""
+        SELECT date_trunc('month', s.trade_date)::date AS m,
+               COUNT(DISTINCT s.trade_date)
+        FROM flow_etf_share s
+        JOIN flow_etf_info i ON i.ts_code = s.ts_code AND i.exchange = 'SZ'
+        WHERE s.trade_date >= %s GROUP BY m
+    """, (start,))
+    have = {r[0]: r[1] for r in cur.fetchall()}
+
+    windows = [(b, e) for b, e in _month_windows(start, end)
+               if have.get(b, 0) < calendar.get(b, 0)]
+    log("深市份额回填: 起始 %s, 待处理 %d 个月" % (start.isoformat(), len(windows)))
+
+    ok = 0
+    for b, e in windows:
+        beg, end_s = b.isoformat(), e.isoformat()
+        try:
+            rows, pages = fetch_szse_share_page(beg, end_s, 1)
+        except Exception as exc:
+            log("  深市份额回填失败 %s~%s: %s" % (beg, end_s, exc))
+            continue
+        failed_pages = 0
+        if pages > 1:
+            failed = []
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fut2page = {pool.submit(fetch_szse_share_page, beg, end_s, p): p
+                            for p in range(2, pages + 1)}
+                for fut in as_completed(fut2page):
+                    try:
+                        part, _ = fut.result()
+                        rows.extend(part)
+                    except Exception:
+                        failed.append(fut2page[fut])
+            if failed:
+                log("  %s~%s 补抓失败页 %d 页" % (beg, end_s, len(failed)))
+                left = []
+                with ThreadPoolExecutor(max_workers=min(workers, len(failed))) as pool:
+                    fut2page = {pool.submit(fetch_szse_share_page, beg, end_s, p): p
+                                for p in failed}
+                    for fut in as_completed(fut2page):
+                        try:
+                            part, _ = fut.result()
+                            rows.extend(part)
+                        except Exception:
+                            left.append(fut2page[fut])
+                failed_pages = len(left)
+        uniq = {(d, c): s for d, c, s in rows}
+        vals = [(c, d, s) for (d, c), s in uniq.items()]
+        if vals:
+            execute_values(cur, """
+                INSERT INTO flow_etf_share (ts_code, trade_date, total_share)
+                VALUES %s
+                ON CONFLICT (ts_code, trade_date) DO UPDATE
+                SET total_share = EXCLUDED.total_share
+            """, vals, page_size=1000)
+            conn.commit()
+        ok += 1
+        log("  深市份额 %s~%s: %d 行, %d 页, 失败页 %d"
+            % (beg, end_s, len(vals), pages, failed_pages))
+    log("深市份额回填完成: 成功 %d 个月" % ok)
+
+
 # ─── 入口 ────────────────────────────────────────────────────
 
 def main():
@@ -755,6 +1247,10 @@ def main():
                         help="仅回填历史日线行情 (新浪日线), 完成后退出")
     parser.add_argument("--quote-years", type=int, default=3, help="行情回填年数 (默认 3)")
     parser.add_argument("--quote-workers", type=int, default=4, help="行情回填并发数 (默认 4)")
+    parser.add_argument("--backfill-sz-shares", action="store_true",
+                        help="仅回填深市历史份额 (深交所基金规模), 完成后退出")
+    parser.add_argument("--share-years", type=int, default=3, help="深市份额回填年数 (默认 3)")
+    parser.add_argument("--share-workers", type=int, default=6, help="深市份额回填并发数 (默认 6)")
     args = parser.parse_args()
 
     conn = get_db_conn()
@@ -764,6 +1260,10 @@ def main():
         if args.backfill_quotes:
             refresh_categories(conn)
             backfill_quotes(conn, years=args.quote_years, workers=args.quote_workers)
+            return
+        if args.backfill_sz_shares:
+            backfill_szse_shares(conn, years=args.share_years,
+                                 workers=args.share_workers)
             return
         collect_snapshot(conn)
         if not args.skip_meta:

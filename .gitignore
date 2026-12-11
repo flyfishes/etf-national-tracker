@@ -38,3 +38,6 @@ sina_debug.html
 .env
 .env.local
 ssl-db/
+
+# 运行时缓存 (代理池实测结果)
+.flow_proxy_pool.json

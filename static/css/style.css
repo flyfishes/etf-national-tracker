@@ -631,31 +631,110 @@ tbody td.name-col {
     border: 1px solid rgba(139, 92, 246, 0.25);
 }
 
-.run-output-row { display: none; }
-.run-output-row.open { display: table-row; }
-.run-output-row td {
-    background: rgba(0, 0, 0, 0.25);
-    padding: 12px 16px;
-    white-space: normal;
-}
-.run-output-head {
+.run-hint {
     color: var(--text-muted);
-    font-size: 0.75rem;
-    margin-bottom: 6px;
-    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    margin-right: 10px;
 }
-.run-output-row pre {
-    max-height: 420px;
+
+/* ─── Admin: 运行明细弹窗 ─── */
+.run-modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(4, 7, 14, 0.72);
+    backdrop-filter: blur(4px);
+}
+.run-modal-mask.hidden { display: none; }
+.run-modal {
+    width: min(980px, 100%);
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+}
+.run-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border-color);
+}
+.run-modal-head h3 {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.run-modal-close {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.run-modal-close:hover { color: var(--text-primary); }
+.run-modal-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px 18px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border-color);
+}
+.run-meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+.run-meta-item .k { color: var(--text-muted); font-size: 0.7rem; }
+.run-meta-item .v {
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    font-family: var(--font-mono);
+    word-break: break-all;
+}
+.run-modal-loghead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 20px 8px;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+}
+.run-modal-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.run-modal-tools .btn { padding: 3px 10px; font-size: 0.72rem; }
+.run-modal-state {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-family: var(--font-mono);
+}
+.run-modal-state.running { color: var(--color-new-badge); }
+.run-modal-log {
+    flex: 1;
+    margin: 0 20px 18px;
+    padding: 12px 14px;
+    min-height: 240px;
+    max-height: 56vh;
     overflow: auto;
-    margin: 0;
-    padding: 12px;
     background: rgba(10, 14, 23, 0.9);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 0.76rem;
-    line-height: 1.5;
+    line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-all;
 }

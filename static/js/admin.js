@@ -5,9 +5,11 @@
     'use strict';
 
     const TASK_NAMES = { daily: '每日数据采集', holder: '半年报/年报采集', valuation: '估值数据采集', nt_list: '国家队ETF名单更新', flow_daily: 'ETF资金流每日采集', flow_init: 'ETF资金流初始化回填' };
-    const expanded = new Set();       // 展开中的运行记录 id
-    const outputCache = new Map();    // 已加载的完整输出
+    const RUN_POLL_MS = 3000;         // 运行中明细刷新间隔
     let pollTimer = null;
+    let runDetailTimer = null;        // 明细弹窗的轮询定时器
+    let currentRunId = null;          // 当前打开的运行记录
+    let currentRunOutput = '';        // 当前明细的完整日志, 供复制使用
 
     document.addEventListener('DOMContentLoaded', () => {
         bindActions();
@@ -140,6 +142,14 @@
         });
 
         document.getElementById('runsBody').addEventListener('click', onRunRowClick);
+        document.getElementById('runModalClose').addEventListener('click', closeRunDetail);
+        document.getElementById('runModalCopy').addEventListener('click', copyRunLog);
+        document.getElementById('runModal').addEventListener('click', e => {
+            if (e.target.id === 'runModal') closeRunDetail();
+        });
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape') closeRunDetail();
+        });
     }
 
     // ─── 保存配置 ───
@@ -274,13 +284,11 @@
         }
 
         tbody.innerHTML = runs.map(r => {
-            const isOpen = expanded.has(r.id);
-            const cached = outputCache.has(r.id) ? outputCache.get(r.id) : '加载中...';
             const triggerLabel = r.trigger === 'scheduled' ? '自动' : '手动';
             const exitInfo = (r.exit_code != null && r.status !== 'running')
                 ? ` <span class="exit-code">exit ${esc(r.exit_code)}</span>` : '';
 
-            return `<tr class="run-row" data-id="${r.id}" title="点击查看完整输出">
+            return `<tr class="run-row" data-id="${r.id}" title="点击查看明细日志">
                 <td>${esc(TASK_NAMES[r.task_key] || r.task_key)}</td>
                 <td><span class="badge trigger-${esc(r.trigger)}">${triggerLabel}</span></td>
                 <td>${esc(r.params || '-')}</td>
@@ -288,47 +296,118 @@
                 <td>${esc(fmtTime(r.started_at))}</td>
                 <td>${esc(fmtTime(r.finished_at))}</td>
                 <td>${esc(fmtDuration(r.duration))}</td>
-            </tr>
-            <tr class="run-output-row${isOpen ? ' open' : ''}" id="run-out-${r.id}">
-                <td colspan="7">
-                    <div class="run-output-head">完整输出</div>
-                    <pre>${isOpen ? esc(cached) : ''}</pre>
-                </td>
             </tr>`;
         }).join('');
     }
 
-    async function onRunRowClick(e) {
+    // ─── 运行明细弹窗 ───
+    function onRunRowClick(e) {
         const tr = e.target.closest('tr.run-row');
         if (!tr) return;
-        const id = tr.dataset.id;
-        const outRow = document.getElementById(`run-out-${id}`);
-        if (!outRow) return;
+        openRunDetail(tr.dataset.id);
+    }
 
-        if (expanded.has(id)) {
-            expanded.delete(id);
-            outRow.classList.remove('open');
-            return;
+    function openRunDetail(id) {
+        currentRunId = id;
+        currentRunOutput = '';
+        document.getElementById('runModal').classList.remove('hidden');
+        document.getElementById('runModalTitle').textContent = `运行 #${id}`;
+        document.getElementById('runModalMeta').innerHTML = '';
+        document.getElementById('runModalLogState').textContent = '';
+        document.getElementById('runModalLog').textContent = '加载中...';
+        loadRunDetail(id, true);
+    }
+
+    function closeRunDetail() {
+        if (runDetailTimer) {
+            clearTimeout(runDetailTimer);
+            runDetailTimer = null;
         }
+        currentRunId = null;
+        currentRunOutput = '';
+        document.getElementById('runModal').classList.add('hidden');
+    }
 
-        expanded.add(id);
-        outRow.classList.add('open');
-        if (outputCache.has(id)) {
-            outRow.querySelector('pre').textContent = outputCache.get(id);
-            return;
+    async function loadRunDetail(id, initial) {
+        if (runDetailTimer) {
+            clearTimeout(runDetailTimer);
+            runDetailTimer = null;
         }
-
-        outRow.querySelector('pre').textContent = '加载中...';
+        let data;
         try {
-            const data = await api(`/api/admin/runs/${id}`);
-            outputCache.set(id, data.output || '(无输出)');
+            data = await api(`/api/admin/runs/${id}`);
         } catch (err) {
-            outputCache.set(id, `[加载失败] ${err.message}`);
+            if (currentRunId === id) {
+                document.getElementById('runModalLog').textContent = `[加载失败] ${err.message}`;
+            }
+            return;
         }
-        // 轮询可能已重绘表格, 重新按 id 查找
-        const currentRow = document.getElementById(`run-out-${id}`);
-        if (currentRow && expanded.has(id)) {
-            currentRow.querySelector('pre').textContent = outputCache.get(id);
+        if (currentRunId !== id) return;
+
+        renderRunDetail(data, initial);
+        if (data.status === 'running') {
+            runDetailTimer = setTimeout(() => loadRunDetail(id, false), RUN_POLL_MS);
+        } else {
+            loadRuns();   // 运行结束, 同步列表状态
         }
+    }
+
+    function renderRunDetail(d, initial) {
+        document.getElementById('runModalTitle').textContent =
+            `${TASK_NAMES[d.task_key] || d.task_key} · 运行 #${d.id}`;
+
+        const triggerLabel = d.trigger === 'scheduled' ? '自动调度' : '手动触发';
+        const exitValue = (d.exit_code == null || d.status === 'running') ? '-' : String(d.exit_code);
+        const items = [
+            ['状态', statusBadge(d.status)],
+            ['触发方式', esc(triggerLabel)],
+            ['参数', esc(d.params || '-')],
+            ['开始时间', esc(fmtTime(d.started_at))],
+            ['结束时间', esc(fmtTime(d.finished_at))],
+            ['耗时', esc(fmtDuration(d.duration))],
+            ['退出码', esc(exitValue)],
+            ['日志规模', `${d.output_lines} 行 / ${d.output_chars} 字符${d.truncated ? ' (已截断)' : ''}`],
+            ['执行命令', esc(d.command || '-')],
+        ];
+        document.getElementById('runModalMeta').innerHTML = items.map(([k, v]) => `
+            <div class="run-meta-item">
+                <span class="k">${k}</span>
+                <span class="v">${v}</span>
+            </div>
+        `).join('');
+
+        currentRunOutput = d.output || '';
+        let text = currentRunOutput;
+        if (!text) {
+            text = d.status === 'running' ? '任务运行中, 等待输出...' : '(本次运行没有输出)';
+        }
+
+        const stateEl = document.getElementById('runModalLogState');
+        stateEl.textContent = d.status === 'running'
+            ? `运行中 · 每 ${RUN_POLL_MS / 1000}s 自动刷新`
+            : `共 ${d.output_lines} 行`;
+        stateEl.classList.toggle('running', d.status === 'running');
+
+        const pre = document.getElementById('runModalLog');
+        const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
+        pre.textContent = text;
+        if (initial || atBottom) pre.scrollTop = pre.scrollHeight;
+    }
+
+    async function copyRunLog() {
+        const text = currentRunOutput || '';
+        const btn = document.getElementById('runModalCopy');
+        if (!text) {
+            btn.textContent = '暂无日志';
+            setTimeout(() => { btn.textContent = '复制日志'; }, 1500);
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(text);
+            btn.textContent = '已复制';
+        } catch (err) {
+            btn.textContent = '复制失败';
+        }
+        setTimeout(() => { btn.textContent = '复制日志'; }, 1500);
     }
 })();
