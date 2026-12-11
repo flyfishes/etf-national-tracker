@@ -191,6 +191,9 @@ thead th {
     white-space: nowrap;
 }
 thead th:first-child, tbody td:first-child { text-align: left; }
+thead th.sortable { cursor: pointer; user-select: none; }
+thead th.sortable:hover { color: var(--f-text); }
+thead th.sortable.sorted { color: var(--f-text); }
 tbody td {
     padding: 9px 10px; text-align: right;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
@@ -327,6 +330,26 @@ td .badge {
     border-radius: 5px; padding: 2px 7px;
 }
 .modal-chart-head { margin-top: 6px; }
+
+.hit-tag {
+    display: inline-block;
+    min-width: 18px;
+    margin-right: 3px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.68rem;
+    text-align: center;
+}
+.hit-tag.up { color: var(--f-up); background: rgba(255, 93, 93, 0.12); }
+.hit-tag.down { color: var(--f-down); background: rgba(34, 197, 139, 0.12); }
+.hit-count { margin-left: 2px; color: var(--f-text-mute); font-size: 0.68rem; }
+
+.flow-footnote {
+    padding: 0 4px 18px;
+    color: var(--f-text-mute);
+    font-size: 0.72rem;
+    line-height: 1.7;
+}
 
 @media (max-width: 640px) {
     .flow-app { padding: 16px 14px 50px; }

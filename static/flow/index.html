@@ -63,6 +63,14 @@
             <div id="trendChart" class="chart trend-chart"></div>
         </div>
 
+        <div class="panel">
+            <div class="panel-head">
+                <h2>隔夜大额异动</h2>
+                <span class="hint" id="largeMovesHint">门槛按规模分档 · 单日 ≥20 亿必入</span>
+            </div>
+            <div class="table-wrap"><table id="largeMovesTable"></table></div>
+        </div>
+
         <div class="two-col">
             <div class="panel">
                 <div class="panel-head">
@@ -87,6 +95,12 @@
             </div>
             <div class="table-wrap"><table id="scaleTable"></table></div>
         </div>
+
+        <p class="flow-footnote">
+            口径说明：份额为交易所披露的 ETF 总份额（沪市每日批量接口、深市基金规模报表，历史均可回填）；
+            行情为最近交易日快照；资金流 = Δ份额 × 最新收盘价，为估算值，不含申赎现金替代与分红再投资差异。
+            关闭「含 T+0」将排除跨境、商品、债券等 T+0 品种；分类按跟踪基准与名称关键词推断，仅供分组参考。
+        </p>
     </section>
 
     <!-- 六档预警 -->

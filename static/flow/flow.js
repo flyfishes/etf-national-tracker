@@ -134,6 +134,78 @@
         };
     }
 
+    // 基准份额走势: 左轴份额, 右轴叠加同类型指数价格 (无对应指数时仅份额)
+    function benchOption(dates, shareValues, shareName, indexSeries, indexName) {
+        const idxMap = {};
+        (indexSeries || []).forEach(p => { idxMap[p.date] = p.value; });
+        const indexValues = dates.map(d => idxMap[d] == null ? null : idxMap[d]);
+        const hasIndex = indexValues.some(v => v != null);
+        const series = [{
+            name: shareName,
+            type: 'line',
+            data: shareValues,
+            showSymbol: false,
+            lineStyle: { width: 2, color: '#4f8cff' },
+            itemStyle: { color: '#4f8cff' },
+            areaStyle: {
+                color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                    { offset: 0, color: 'rgba(79,140,255,0.28)' },
+                    { offset: 1, color: 'rgba(79,140,255,0)' },
+                ]),
+            },
+            tooltip: { valueFormatter: v => fmtShare(v) + '份' },
+        }];
+        if (hasIndex) {
+            series.push({
+                name: indexName,
+                type: 'line',
+                yAxisIndex: 1,
+                data: indexValues,
+                showSymbol: false,
+                connectNulls: true,
+                lineStyle: { width: 1.6, color: '#e6b566' },
+                itemStyle: { color: '#e6b566' },
+                tooltip: { valueFormatter: v => v == null ? '-' : v.toFixed(2) },
+            });
+        }
+        const yAxis = [{
+            type: 'value',
+            scale: true,
+            splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+            axisLabel: { color: '#5d6c82', fontSize: 10, formatter: v => fmtShare(v) },
+        }];
+        if (hasIndex) {
+            yAxis.push({
+                type: 'value',
+                scale: true,
+                splitLine: { show: false },
+                axisLabel: { color: '#a08a5a', fontSize: 10, formatter: v => v.toFixed(0) },
+            });
+        }
+        return {
+            grid: { left: 58, right: hasIndex ? 56 : 20, top: 32, bottom: 34 },
+            legend: {
+                data: [shareName].concat(hasIndex ? [indexName] : []),
+                textStyle: { color: '#8fa0b8', fontSize: 11 },
+                top: 0, right: 8,
+            },
+            tooltip: {
+                trigger: 'axis',
+                backgroundColor: 'rgba(15,22,34,0.95)',
+                borderColor: 'rgba(255,255,255,0.1)',
+                textStyle: { color: '#e8eef8', fontSize: 12 },
+            },
+            xAxis: {
+                type: 'category',
+                data: dates,
+                axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+                axisLabel: { color: '#5d6c82', fontSize: 10 },
+            },
+            yAxis: yAxis,
+            series: series,
+        };
+    }
+
     function axisMoney(v) {
         return fmtMoney(v);
     }
@@ -227,16 +299,53 @@
     }
 
     // ─── 表格渲染 ───
+    // 支持点击表头排序: 列定义提供 sort(r) 即视为可排序, 升序 -> 降序 -> 原序 循环
     function rankTable(el, rows, cols) {
         if (!rows || !rows.length) {
             el.innerHTML = '<tbody><tr><td class="no-data" colspan="' + cols.length + '">暂无数据</td></tr></tbody>';
             return;
         }
-        const head = '<thead><tr>' + cols.map(c => '<th>' + esc(c.title) + '</th>').join('') + '</tr></thead>';
-        const body = rows.map((r, i) => '<tr data-code="' + esc(r.ts_code) + '">' +
+        const sortState = el._sort && cols[el._sort.idx] && cols[el._sort.idx].sort
+            ? el._sort : null;
+        let data = rows;
+        if (sortState) {
+            const sorter = cols[sortState.idx].sort;
+            data = rows.slice().sort((a, b) => {
+                const va = sorter(a), vb = sorter(b);
+                const na = va === null || va === undefined ||
+                    (typeof va === 'number' && isNaN(va));
+                const nb = vb === null || vb === undefined ||
+                    (typeof vb === 'number' && isNaN(vb));
+                if (na && nb) return 0;
+                if (na) return 1;
+                if (nb) return -1;
+                if (typeof va === 'string' || typeof vb === 'string') {
+                    return String(va).localeCompare(String(vb), 'zh-CN') * sortState.dir;
+                }
+                return (va - vb) * sortState.dir;
+            });
+        }
+        const head = '<thead><tr>' + cols.map((c, i) => {
+            const active = sortState && sortState.idx === i;
+            const arrow = active ? (sortState.dir > 0 ? ' ▲' : ' ▼') : '';
+            return '<th' + (c.sort ? ' class="sortable' + (active ? ' sorted' : '') +
+                '" data-idx="' + i + '"' : '') + '>' + esc(c.title) + arrow + '</th>';
+        }).join('') + '</tr></thead>';
+        const body = data.map((r, i) => '<tr data-code="' + esc(r.ts_code) + '">' +
             cols.map(c => '<td class="' + (c.cls || '') + '">' + c.render(r, i) + '</td>').join('') +
             '</tr>').join('');
         el.innerHTML = head + '<tbody>' + body + '</tbody>';
+        el.querySelectorAll('thead th.sortable').forEach(th => {
+            th.addEventListener('click', ev => {
+                ev.stopPropagation();
+                const idx = Number(th.dataset.idx);
+                const cur = el._sort;
+                if (!cur || cur.idx !== idx) el._sort = { idx: idx, dir: 1 };
+                else if (cur.dir === 1) el._sort = { idx: idx, dir: -1 };
+                else el._sort = null;
+                rankTable(el, rows, cols);
+            });
+        });
         el.querySelectorAll('tbody tr[data-code]').forEach(tr => {
             tr.addEventListener('click', () => openDetail(tr.dataset.code));
         });
@@ -255,7 +364,7 @@
             $('#asOfDate').textContent = '份额 ' + data.share_date +
                 (data.quote_date ? ' / 行情 ' + data.quote_date : '');
         }
-        renderCoverage(data.coverage);
+        renderCoverage(data.coverage, data.generated_at);
 
         const kpi = data.kpi;
         const grid = $('#kpiGrid');
@@ -265,6 +374,9 @@
             const cards = [
                 ['全市场 ETF 规模', fmtMoney(kpi.total_scale) + '元', '份额 × 最新收盘价', ''],
                 ['总份额', fmtShare(kpi.total_share) + '份', '共 ' + kpi.count + ' 只 ETF', ''],
+                ['当日成交额', fmtMoney(kpi.amount) + '元', '行情覆盖 ' + (kpi.quote_count || 0) + ' 只', ''],
+                ['涨 / 跌 / 平', (kpi.up || 0) + ' / ' + (kpi.down || 0) + ' / ' + (kpi.flat || 0),
+                    '按最新收盘价涨跌幅', ''],
                 ['今日净流入', fmtMoney(kpi.flow_day) + '元', '覆盖 ' + kpi.cover.day + ' 只', cls(kpi.flow_day)],
                 ['近一周净流入', fmtMoney(kpi.flow_week) + '元', '覆盖 ' + kpi.cover.week + ' 只', cls(kpi.flow_week)],
                 ['近一月净流入', fmtMoney(kpi.flow_month) + '元', '覆盖 ' + kpi.cover.month + ' 只', cls(kpi.flow_month)],
@@ -277,38 +389,75 @@
             ).join('');
         }
 
+        const moves = data.large_moves || [];
+        if ($('#largeMovesHint')) {
+            $('#largeMovesHint').textContent = moves.length
+                ? '共 ' + moves.length + ' 只触发 · 门槛按规模分档 · 单日 ≥20 亿必入'
+                : '门槛按规模分档 · 单日 ≥20 亿必入';
+        }
+        const moveCols = [
+            { title: '名称', render: nameCell, sort: r => r.name },
+            {
+                title: '份额变动', render: r => {
+                    const d = (r.share || 0) - (r.prev_share || 0);
+                    return '<span class="' + cls(d) + '">' + fmtShare(d) + '份</span>';
+                },
+                sort: r => (r.share || 0) - (r.prev_share || 0),
+            },
+            {
+                title: '净流入', render: r =>
+                    '<span class="' + cls(r.flow) + '"><b>' + fmtMoney(r.flow) + '</b></span>',
+                sort: r => r.flow,
+            },
+            { title: '占规模', render: r => fmtPct(r.flow_pct), sort: r => r.flow_pct },
+            { title: '规模', render: r => fmtMoney(r.scale), sort: r => r.scale },
+            { title: '触发门槛', render: r => fmtMoney(r.threshold), sort: r => r.threshold },
+        ];
+        rankTable($('#largeMovesTable'), moves, moveCols);
+
         const listCols = [
-            { title: '名称', render: nameCell },
-            { title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3) },
-            { title: '份额', render: r => fmtShare(r.share) },
-            { title: '规模', render: r => fmtMoney(r.scale) },
+            { title: '名称', render: nameCell, sort: r => r.name },
+            {
+                title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
+                sort: r => r.close,
+            },
+            { title: '份额', render: r => fmtShare(r.share), sort: r => r.share },
+            { title: '规模', render: r => fmtMoney(r.scale), sort: r => r.scale },
             {
                 title: '今日净流入', cls: '', render: r => {
                     const f = r.flows.day.value;
                     return '<span class="' + cls(f) + '">' + fmtMoney(f) + '</span>';
-                }
+                },
+                sort: r => r.flows.day.value,
             },
         ];
         rankTable($('#inflowTable'), data.inflow, listCols);
         rankTable($('#outflowTable'), data.outflow, listCols);
 
         const scaleCols = [
-            { title: '名称', render: nameCell },
-            { title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3) },
-            { title: '份额', render: r => fmtShare(r.share) },
-            { title: '规模(元)', render: r => '<b>' + fmtMoney(r.scale) + '</b>' },
+            { title: '名称', render: nameCell, sort: r => r.name },
+            {
+                title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
+                sort: r => r.close,
+            },
+            { title: '份额', render: r => fmtShare(r.share), sort: r => r.share },
+            {
+                title: '规模(元)', render: r => '<b>' + fmtMoney(r.scale) + '</b>',
+                sort: r => r.scale,
+            },
             {
                 title: '今日净流入', render: r => {
                     const f = r.flows.day.value;
                     return '<span class="' + cls(f) + '">' + fmtMoney(f) + '</span>';
-                }
+                },
+                sort: r => r.flows.day.value,
             },
         ];
         rankTable($('#scaleTable'), data.scale_top, scaleCols);
         loadTrend().catch(err => console.error('trend:', err));
     }
 
-    function renderCoverage(cov) {
+    function renderCoverage(cov, generatedAt) {
         const el = $('#coverageLine');
         if (!el) return;
         if (!cov) { el.innerHTML = ''; return; }
@@ -323,7 +472,7 @@
             (cov.quote_date
                 ? ' · 行情 <b>' + esc(cov.quote_date) + '</b> 覆盖 <b>' + cov.quote_rows + '</b> 只'
                 : '') +
-            ' · 深市份额自采集日起累积';
+            (generatedAt ? ' · 生成 <b>' + esc(generatedAt) + '</b>' : '');
     }
 
     async function loadTrend() {
@@ -344,6 +493,28 @@
     }
 
     // ─── 六档预警 ───
+    const HIT_PERIODS = [['day', '日'], ['week', '周'], ['month', '月'], ['quarter', '季'], ['year', '年']];
+
+    function hitPeriods(r, minAmount) {
+        const sel = r.flows && r.flows[state.alertType];
+        if (!sel || sel.value == null || sel.value === 0) return [];
+        const sign = sel.value > 0 ? 1 : -1;
+        return HIT_PERIODS.filter(item => {
+            const f = r.flows[item[0]];
+            if (!f || f.value == null || f.value === 0) return false;
+            if ((f.value > 0 ? 1 : -1) !== sign) return false;
+            return Math.abs(f.value) >= (minAmount || 0);
+        }).map(item => item[1]);
+    }
+
+    function hitTags(r) {
+        const hits = hitPeriods(r, state.alertMin);
+        if (!hits.length) return '-';
+        const dir = r.value > 0 ? 'up' : 'down';
+        return hits.map(h => '<span class="hit-tag ' + dir + '">' + h + '</span>').join('') +
+            '<span class="hit-count">' + hits.length + '/5</span>';
+    }
+
     async function loadAlerts() {
         const data = await api(API + '/alerts?type=' + state.alertType +
             '&include_t0=' + t0Param() + categoryParam() +
@@ -359,21 +530,33 @@
             : '暂无数据';
 
         const cols = [
-            { title: '#', render: r => r.rank },
-            { title: '名称', render: nameCell },
-            { title: '基准', render: r => esc(r.benchmark_name) },
-            { title: '最新份额', render: r => fmtShare(r.share) },
-            { title: '基期份额', render: r => fmtShare(r.base_share) },
-            { title: '份额变动', render: r => '<span class="' + cls(r.pct) + '">' + fmtPct(r.pct) + '</span>' },
-            { title: '资金流(元)', render: r => '<span class="' + cls(r.value) + '"><b>' + fmtMoney(r.value) + '</b></span>' },
+            { title: '#', render: r => r.rank, sort: r => r.rank },
+            { title: '名称', render: nameCell, sort: r => r.name },
+            { title: '基准', render: r => esc(r.benchmark_name), sort: r => r.benchmark_name },
+            { title: '最新份额', render: r => fmtShare(r.share), sort: r => r.share },
+            { title: '基期份额', render: r => fmtShare(r.base_share), sort: r => r.base_share },
             {
-                title: '连续', render: r => {
+                title: '份额变动', sort: r => r.pct,
+                render: r => '<span class="' + cls(r.pct) + '">' + fmtPct(r.pct) + '</span>'
+            },
+            {
+                title: '资金流(元)', sort: r => r.value,
+                render: r => '<span class="' + cls(r.value) + '"><b>' + fmtMoney(r.value) + '</b></span>'
+            },
+            {
+                title: '连续', sort: r => r.streak && r.streak.days
+                    ? r.streak.days * (r.streak.dir > 0 ? 1 : -1) : null,
+                render: r => {
                     if (!r.streak || !r.streak.days) return '-';
                     return '<span class="' + (r.streak.dir > 0 ? 'up' : 'down') + '">' +
                         r.streak.days + '日' + (r.streak.dir > 0 ? '流入' : '流出') + '</span>';
                 }
             },
-            { title: '规模', render: r => fmtMoney(r.scale) },
+            { title: '规模', render: r => fmtMoney(r.scale), sort: r => r.scale },
+            {
+                title: '多周期命中', render: r => hitTags(r),
+                sort: r => hitPeriods(r, state.alertMin).length,
+            },
         ];
         rankTable($('#alertTable'), data.rows, cols);
     }
@@ -382,7 +565,7 @@
         const rows = state.lastAlertRows || [];
         if (!rows.length) return;
         const headers = ['序号', '代码', '名称', '分类', '基准', '最新份额', '基期份额',
-            '份额变动%', '资金流(元)', '规模(元)', '连续'];
+            '份额变动%', '资金流(元)', '规模(元)', '连续', '多周期命中'];
         const data = rows.map(r => [
             r.rank, r.ts_code, r.name, r.category || '', r.benchmark_name || '',
             r.share == null ? '' : r.share,
@@ -392,6 +575,7 @@
             r.scale == null ? '' : Math.round(r.scale),
             r.streak && r.streak.days
                 ? r.streak.days + '日' + (r.streak.dir > 0 ? '流入' : '流出') : '',
+            hitPeriods(r, state.alertMin).join('/'),
         ]);
         const d = new Date().toISOString().slice(0, 10);
         exportCsv('etf_flow_alerts_' + state.alertType + '_' + d + '.csv', headers, data);
@@ -437,11 +621,12 @@
             ' · 近一月 <b class="' + cls(data.flows.month) + '">' + fmtMoney(data.flows.month) + '</b>';
 
         if (data.series && data.series.length) {
-            renderChart('bench', 'benchChart', lineOption(
+            renderChart('bench', 'benchChart', benchOption(
                 data.series.map(p => p.date),
                 data.series.map(p => p.value),
-                data.benchmark_name,
-                '#4f8cff'
+                data.benchmark_name + ' 份额',
+                data.index_series,
+                data.index_name ? data.index_name + ' 指数' : null
             ));
         }
 
@@ -457,12 +642,23 @@
         }
 
         const cols = [
-            { title: '名称', render: nameCell },
-            { title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3) },
-            { title: '份额', render: r => fmtShare(r.share) },
-            { title: '规模(元)', render: r => fmtMoney(r.scale) },
-            { title: '今日净流入', render: r => '<span class="' + cls(r.flows.day.value) + '">' + fmtMoney(r.flows.day.value) + '</span>' },
-            { title: '近一月', render: r => '<span class="' + cls(r.flows.month.value) + '">' + fmtMoney(r.flows.month.value) + '</span>' },
+            { title: '名称', render: nameCell, sort: r => r.name },
+            {
+                title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
+                sort: r => r.close,
+            },
+            { title: '份额', render: r => fmtShare(r.share), sort: r => r.share },
+            { title: '规模(元)', render: r => fmtMoney(r.scale), sort: r => r.scale },
+            {
+                title: '今日净流入',
+                render: r => '<span class="' + cls(r.flows.day.value) + '">' + fmtMoney(r.flows.day.value) + '</span>',
+                sort: r => r.flows.day.value,
+            },
+            {
+                title: '近一月',
+                render: r => '<span class="' + cls(r.flows.month.value) + '">' + fmtMoney(r.flows.month.value) + '</span>',
+                sort: r => r.flows.month.value,
+            },
         ];
         rankTable($('#benchTable'), data.members, cols);
     }
@@ -501,6 +697,15 @@
                 ['近一周净流入', fmtMoney(l.flows.week.value) + '元', cls(l.flows.week.value)],
                 ['近一月净流入', fmtMoney(l.flows.month.value) + '元', cls(l.flows.month.value)],
             ];
+            const rs = data.range_stats;
+            if (rs) {
+                items.push(['区间涨跌', fmtPct(rs.pct), cls(rs.pct)]);
+                items.push(['区间最高 / 最低',
+                    (rs.high == null ? '-' : rs.high.toFixed(3)) + ' / ' +
+                    (rs.low == null ? '-' : rs.low.toFixed(3)), '']);
+                items.push(['区间覆盖',
+                    (rs.coverage_days || 0) + ' 份额日 · ' + (rs.quote_days || 0) + ' 行情日', '']);
+            }
             kpiGrid.innerHTML = items.map(it =>
                 '<div class="kpi-card"><div class="kpi-label">' + it[0] + '</div>' +
                 '<div class="kpi-value ' + it[2] + '">' + it[1] + '</div></div>'
