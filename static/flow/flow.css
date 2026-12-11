@@ -205,6 +205,11 @@ tbody tr:hover { background: rgba(79, 140, 255, 0.08); }
 body:not(.flow-app) td.name { font-family: inherit; }
 td.name { font-family: inherit; }
 td.name .code { color: var(--f-text-mute); font-family: var(--f-mono); font-size: 0.74rem; margin-left: 6px; }
+td .code-link {
+    color: var(--f-accent); font-family: var(--f-mono);
+    text-decoration: none; border-bottom: 1px dashed transparent;
+}
+td .code-link:hover { border-bottom-color: currentColor; }
 td .badge {
     font-family: inherit; font-size: 0.68rem;
     color: var(--f-text-dim);

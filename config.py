@@ -100,4 +100,4 @@ MAX_WORKERS = 10      # 并发线程数
 # ============================================================
 FLASK_HOST = os.getenv("ETF_FLASK_HOST", "0.0.0.0")
 FLASK_PORT = int(os.getenv("ETF_FLASK_PORT", "5000"))
-FLASK_DEBUG = os.getenv("ETF_FLASK_DEBUG", "true").lower() == "true"
+FLASK_DEBUG = os.getenv("ETF_FLASK_DEBUG", "false").lower() == "true"

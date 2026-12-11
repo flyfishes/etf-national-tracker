@@ -347,15 +347,30 @@
             });
         });
         el.querySelectorAll('tbody tr[data-code]').forEach(tr => {
-            tr.addEventListener('click', () => openDetail(tr.dataset.code));
+            tr.addEventListener('click', ev => {
+                // 点代码外链时只跳转基金详情, 不触发行级动作
+                if (ev.target.closest('a.code-link')) return;
+                openDetail(tr.dataset.code);
+            });
         });
     }
 
+    // 代码列: 外链基金详情页 (东方财富基金档案)
+    function codeCell(r) {
+        const code = esc(r.ts_code);
+        return '<a class="code-link" href="https://fund.eastmoney.com/' + code +
+            '.html" target="_blank" rel="noopener noreferrer" title="查看基金详情">' +
+            code + '</a>';
+    }
+
     function nameCell(r) {
-        return '<span class="' + (r.is_t0 ? 'name' : 'name') + '">' + esc(r.name) +
-            '<span class="code">' + esc(r.ts_code) + '</span>' +
+        return '<span class="name">' + esc(r.name) +
             (r.is_t0 ? '<span class="badge">T+0</span>' : '') + '</span>';
     }
+
+    // 所有 ETF 明细列表共用的前两列
+    const colCode = { title: '代码', render: codeCell, sort: r => r.ts_code };
+    const colName = { title: '名称', render: nameCell, sort: r => r.name };
 
     // ─── 总览 ───
     async function loadOverview() {
@@ -396,7 +411,7 @@
                 : '门槛按规模分档 · 单日 ≥20 亿必入';
         }
         const moveCols = [
-            { title: '名称', render: nameCell, sort: r => r.name },
+            colCode, colName,
             {
                 title: '份额变动', render: r => {
                     const d = (r.share || 0) - (r.prev_share || 0);
@@ -416,7 +431,7 @@
         rankTable($('#largeMovesTable'), moves, moveCols);
 
         const listCols = [
-            { title: '名称', render: nameCell, sort: r => r.name },
+            colCode, colName,
             {
                 title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
                 sort: r => r.close,
@@ -435,7 +450,7 @@
         rankTable($('#outflowTable'), data.outflow, listCols);
 
         const scaleCols = [
-            { title: '名称', render: nameCell, sort: r => r.name },
+            colCode, colName,
             {
                 title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
                 sort: r => r.close,
@@ -531,7 +546,7 @@
 
         const cols = [
             { title: '#', render: r => r.rank, sort: r => r.rank },
-            { title: '名称', render: nameCell, sort: r => r.name },
+            colCode, colName,
             { title: '基准', render: r => esc(r.benchmark_name), sort: r => r.benchmark_name },
             { title: '最新份额', render: r => fmtShare(r.share), sort: r => r.share },
             { title: '基期份额', render: r => fmtShare(r.base_share), sort: r => r.base_share },
@@ -642,7 +657,7 @@
         }
 
         const cols = [
-            { title: '名称', render: nameCell, sort: r => r.name },
+            colCode, colName,
             {
                 title: '最新价', render: r => r.close == null ? '-' : r.close.toFixed(3),
                 sort: r => r.close,
