@@ -75,6 +75,19 @@ def detail_page(ts_code):
 @app.route("/api/overview/chart")
 def api_overview_chart():
     days = int(request.args.get("days", 365))
+
+    # 走势图对比的 ETF 由表格多选传入, 缺省回退到默认 4 只, 最多 5 只
+    raw_codes = request.args.get("codes")
+    if raw_codes is None:
+        chart_codes = list(INDEX_ETFS)
+    else:
+        chart_codes = []
+        for code in raw_codes.split(","):
+            code = code.strip()
+            if code and code not in chart_codes:
+                chart_codes.append(code)
+        chart_codes = chart_codes[:5]
+
     conn = get_db()
     cur = conn.cursor()
     try:
@@ -90,15 +103,20 @@ def api_overview_chart():
         """, (since,))
         share_data = [{"date": r[0].isoformat(), "total": float(r[1])} for r in cur.fetchall()]
 
-        # 2. 指数 ETF 价格
+        # 2. 所选 ETF 价格走势
         index_prices = {}
-        for code, name in INDEX_ETFS.items():
+        name_map = {}
+        if chart_codes:
+            cur.execute("SELECT ts_code, name FROM etf_info WHERE ts_code = ANY(%s)",
+                        (chart_codes,))
+            name_map = {r[0]: r[1] for r in cur.fetchall() if r[1]}
+        for code in chart_codes:
             cur.execute("""
                 SELECT trade_date, close FROM etf_daily_price
                 WHERE ts_code = %s AND trade_date >= %s ORDER BY trade_date
             """, (code, since))
             index_prices[code] = {
-                "name": name,
+                "name": name_map.get(code) or INDEX_ETFS.get(code) or code,
                 "data": [{"date": r[0].isoformat(), "close": float(r[1])} for r in cur.fetchall()]
             }
 
@@ -293,6 +311,18 @@ def api_detail(ts_code):
         """, (ts_code, since))
         shares = [{"date": r[0].isoformat(), "total_share": float(r[1])} for r in cur.fetchall()]
 
+        # 跟踪指数价格时序 (按 ETF_INDEX_MAP 映射; 无映射或取数失败则为 None)
+        index = None
+        mapping = ETF_INDEX_MAP.get(ts_code)
+        if mapping:
+            idx_code, idx_name = mapping
+            idx = load_index_series_for(idx_code, idx_name)
+            if idx:
+                idx_points = [{"date": p["date"], "close": p["value"]}
+                              for p in idx["series"] if p["date"] >= since.isoformat()]
+                if idx_points:
+                    index = {"code": idx_code, "name": idx["name"], "series": idx_points}
+
         # 十大持有人 (最新两期)
         cur.execute("""
             SELECT DISTINCT report_date FROM etf_holder
@@ -325,7 +355,7 @@ def api_detail(ts_code):
                 })
 
         return jsonify({
-            "info": info, "prices": prices, "shares": shares,
+            "info": info, "prices": prices, "shares": shares, "index": index,
             "holders_latest": holders_latest, "holders_prev": holders_prev,
             "latest_report_date": report_dates[0].isoformat() if report_dates else None,
             "prev_report_date": report_dates[1].isoformat() if len(report_dates) > 1 else None,
@@ -487,7 +517,7 @@ from admin_tasks import register_admin
 register_admin(app, get_db, release_db)
 
 # ─── ETF 资金流看板 (独立 Blueprint, /flow) ───
-from flow_api import register_flow
+from flow_api import register_flow, load_index_series_for
 register_flow(app, get_db, release_db, cached_json)
 
 

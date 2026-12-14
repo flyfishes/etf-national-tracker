@@ -145,7 +145,11 @@
         <div class="panel">
             <div class="panel-head">
                 <h2>热门基准</h2>
-                <span class="hint">按跟踪规模排序</span>
+                <div class="chips" id="benchSort">
+                    <button class="chip active" data-sort="scale">按规模</button>
+                    <button class="chip" data-sort="day">按今日净流入</button>
+                    <button class="chip" data-sort="month">按近一月净流入</button>
+                </div>
             </div>
             <div class="bench-grid" id="benchGrid"></div>
         </div>

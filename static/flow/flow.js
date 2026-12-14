@@ -14,6 +14,7 @@
         category: '',
         trendDays: 90,
         benchRange: '1y',
+        benchSort: 'scale',
         benchCode: null,
         detailCode: null,
         detailRange: '1y',
@@ -598,7 +599,8 @@
 
     // ─── 基准查询 ───
     async function loadBenchmarks() {
-        const data = await api(API + '/benchmark/hot?include_t0=' + t0Param() + categoryParam());
+        const data = await api(API + '/benchmark/hot?include_t0=' + t0Param() +
+            categoryParam() + '&sort=' + state.benchSort);
         const grid = $('#benchGrid');
         if (!data.rows || !data.rows.length) {
             grid.innerHTML = '<div class="no-data">暂无数据</div>';
@@ -846,6 +848,14 @@
         });
 
         $('#exportAlerts').addEventListener('click', exportAlerts);
+
+        $$('#benchSort .chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                state.benchSort = chip.dataset.sort || 'scale';
+                $$('#benchSort .chip').forEach(c => c.classList.toggle('active', c === chip));
+                loadBenchmarks();
+            });
+        });
 
         $$('#benchRange .chip').forEach(chip => {
             chip.addEventListener('click', () => {

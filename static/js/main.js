@@ -9,6 +9,12 @@
     let currentSort = { key: 'nt_hold_ratio', dir: 'desc' };
     let currentDays = 365;
 
+    // 走势图对比 ETF: 由表格左侧多选框决定, 最多 5 只
+    const MAX_CHART_ETFS = 5;
+    const CHART_COLORS = ['#06b6d4', '#f59e0b', '#ec4899', '#a3e635', '#c084fc'];
+    let selectedCodes = null;   // null 表示尚未初始化 (使用后端默认 4 只)
+    let chartRequestId = 0;
+
     // 与后端 Cache-Control 保持一致的会话级缓存 (stale-while-revalidate)
     const CACHE_TTL = 60 * 1000;
 
@@ -37,6 +43,7 @@
         loadTableData();
         initTimeSelector();
         initTableSort();
+        initTableCheck();
     });
 
     // ─── Time Selector ───
@@ -62,17 +69,31 @@
 
     // ─── Load Chart Data ───
     async function loadChartData(days) {
-        const key = `etf_chart_${days}`;
+        const codes = selectedCodes ? selectedCodes.slice() : null;
+        const codeParam = codes ? `&codes=${codes.join(',')}` : '';
+        const key = `etf_chart_${days}_${codes ? codes.join('-') : 'default'}`;
         const cached = cacheGet(key);
-        if (cached) renderChart(cached);
+        if (cached) applyChartData(cached);
+
+        const reqId = ++chartRequestId;
         try {
-            const res = await fetch(`/api/overview/chart?days=${days}`);
+            const res = await fetch(`/api/overview/chart?days=${days}${codeParam}`);
             const data = await res.json();
+            if (reqId !== chartRequestId) return;   // 丢弃过期响应
             cacheSet(key, data);
-            renderChart(data);
+            applyChartData(data);
         } catch (e) {
             console.error('Chart load error:', e);
         }
+    }
+
+    // 首次加载时用后端返回的默认对比 ETF 初始化勾选状态
+    function applyChartData(data) {
+        if (selectedCodes === null) {
+            selectedCodes = Object.keys(data.index_prices || {});
+            syncCheckboxes();
+        }
+        renderChart(data);
     }
 
     // ─── Render Chart ───
@@ -101,7 +122,7 @@
             z: 10,
         }];
 
-        const colors = ['#06b6d4', '#f59e0b', '#ec4899', '#a3e635'];
+        const colors = CHART_COLORS;
         let ci = 0;
         const legendData = [{ name: '国家队ETF总份额(亿份)', textStyle: { color: '#6366f1' } }];
 
@@ -183,7 +204,7 @@
         } catch (e) {
             if (!cached) {
                 document.getElementById('etfTableBody').innerHTML =
-                    '<tr><td colspan="12" class="no-data">数据加载失败, 请检查后端服务</td></tr>';
+                    '<tr><td colspan="14" class="no-data">数据加载失败, 请检查后端服务</td></tr>';
             }
         }
     }
@@ -235,13 +256,15 @@
     function renderTable() {
         const tbody = document.getElementById('etfTableBody');
         if (!tableData.length) {
-            tbody.innerHTML = '<tr><td colspan="13" class="no-data">暂无数据</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="14" class="no-data">暂无数据</td></tr>';
             return;
         }
 
         tbody.innerHTML = tableData.map(row => {
             const shareB = (row.latest_share / 1e8).toFixed(2);
+            const checked = selectedCodes && selectedCodes.indexOf(row.ts_code) !== -1 ? ' checked' : '';
             return `<tr onclick="location.href='/detail/${row.ts_code}'" title="点击查看详情">
+                <td class="col-check"><input type="checkbox" class="etf-check" data-code="${row.ts_code}"${checked} onclick="event.stopPropagation()" title="勾选后在上方走势图中对比"></td>
                 <td>${row.ts_code}</td>
                 <td class="name-col">${row.name || ''}</td>
                 <td>${shareB}</td>
@@ -259,6 +282,47 @@
                 </td>
             </tr>`;
         }).join('');
+
+        syncCheckboxes();
+    }
+
+    // ─── Chart Selection (表格多选框) ───
+    function initTableCheck() {
+        document.getElementById('etfTableBody').addEventListener('change', (e) => {
+            const box = e.target;
+            if (!box.classList || !box.classList.contains('etf-check')) return;
+            const code = box.dataset.code;
+            if (selectedCodes === null) selectedCodes = [];
+
+            if (box.checked) {
+                if (selectedCodes.indexOf(code) === -1) {
+                    if (selectedCodes.length >= MAX_CHART_ETFS) {
+                        box.checked = false;
+                        syncCheckboxes();
+                        return;
+                    }
+                    selectedCodes.push(code);
+                }
+            } else {
+                selectedCodes = selectedCodes.filter(c => c !== code);
+            }
+            syncCheckboxes();
+            loadChartData(currentDays);
+        });
+    }
+
+    // 同步勾选状态; 达到上限时禁用未选中的复选框
+    function syncCheckboxes() {
+        const boxes = document.querySelectorAll('#etfTableBody .etf-check');
+        const atMax = !!selectedCodes && selectedCodes.length >= MAX_CHART_ETFS;
+        boxes.forEach(box => {
+            const on = !!selectedCodes && selectedCodes.indexOf(box.dataset.code) !== -1;
+            box.checked = on;
+            box.disabled = !on && atMax;
+            box.title = atMax && !on
+                ? `最多对比 ${MAX_CHART_ETFS} 只, 请先取消其他勾选`
+                : '勾选后在上方走势图中对比';
+        });
     }
 
     function chgCell(val) {

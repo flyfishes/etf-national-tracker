@@ -232,6 +232,26 @@ tbody td.name-col {
     text-overflow: ellipsis;
 }
 
+/* 走势图对比多选框列 */
+thead th.col-check,
+tbody td.col-check {
+    width: 40px;
+    padding-left: 14px;
+    padding-right: 4px;
+    text-align: center;
+    cursor: default;
+}
+
+tbody td.col-check input {
+    cursor: pointer;
+    accent-color: var(--accent-blue);
+}
+
+tbody td.col-check input:disabled {
+    cursor: not-allowed;
+    opacity: 0.35;
+}
+
 /* ─── Value Colors ─── */
 .val-up { color: var(--color-up); }
 .val-down { color: var(--color-down); }

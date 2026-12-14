@@ -620,6 +620,32 @@ def _index_series(benchmark_code, cutoff=None, benchmark_name=None):
     return {"name": name, "symbol": symbol, "series": series}
 
 
+def load_index_series_for(index_code, index_name=None):
+    """按指数代码/名称取指数日线; 无映射或取数失败返回 None
+
+    指数代码先与沪深京行情符号做精确后缀匹配, 未命中再按名称关键字回退。
+    """
+    item = None
+    if index_code:
+        for symbol, name in BENCHMARK_INDEX.values():
+            if ":" in symbol:
+                prefix, _, bare = symbol.partition(":")
+            else:
+                prefix, bare = symbol[:2], symbol[2:]
+            if prefix in ("sh", "sz", "bj") and bare == index_code:
+                item = (symbol, name)
+                break
+    if not item and index_name:
+        item = _index_by_name(index_name)
+    if not item:
+        return None
+    symbol, name = item
+    series = _load_index_series(symbol)
+    if not series:
+        return None
+    return {"name": name, "symbol": symbol, "series": series}
+
+
 def _include_t0():
     return request.args.get("include_t0", "0") in ("1", "true", "True")
 
@@ -1065,6 +1091,10 @@ def api_etf_detail(code):
 def api_benchmark_hot():
     include_t0 = _include_t0()
     category = _category()
+    # 排序指标: scale=跟踪规模(默认), day=今日净流入, month=近一月净流入
+    sort_key = (request.args.get("sort") or "scale").lower()
+    if sort_key not in ("scale", "day", "month"):
+        sort_key = "scale"
     try:
         limit = max(1, min(int(request.args.get("limit", 24)), 60))
     except ValueError:
@@ -1078,7 +1108,10 @@ def api_benchmark_hot():
         rows = _fetch_rows(cur, share_date, quote_date, include_t0,
                            category=category)
         agg = list(_benchmark_agg(rows).values())
-        agg.sort(key=lambda b: b["scale"], reverse=True)
+        if sort_key == "scale":
+            agg.sort(key=lambda b: b["scale"], reverse=True)
+        else:
+            agg.sort(key=lambda b: b["flows"][sort_key], reverse=True)
         for b in agg:
             b.pop("cover", None)
         return _cached_json({
