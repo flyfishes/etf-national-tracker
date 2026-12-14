@@ -101,3 +101,15 @@ MAX_WORKERS = 10      # 并发线程数
 FLASK_HOST = os.getenv("ETF_FLASK_HOST", "0.0.0.0")
 FLASK_PORT = int(os.getenv("ETF_FLASK_PORT", "5000"))
 FLASK_DEBUG = os.getenv("ETF_FLASK_DEBUG", "false").lower() == "true"
+
+# ============================================================
+# 热门指数监控
+# ============================================================
+MONITOR_ENABLED = os.getenv("MONITOR_ENABLED", "true").lower() == "true"
+MONITOR_POLL_SECONDS = int(os.getenv("MONITOR_POLL_SECONDS", "5"))          # 交易时段轮询间隔
+MONITOR_RULE_RELOAD_SECONDS = int(os.getenv("MONITOR_RULE_RELOAD_SECONDS", "30"))  # 规则/指数热加载间隔
+MONITOR_ALERT_RATE_LIMIT = int(os.getenv("MONITOR_ALERT_RATE_LIMIT", "10"))  # 全局限流: 每分钟推送条数
+MONITOR_PID_FILE = os.getenv(
+    "MONITOR_PID_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "monitor.pid"),
+)

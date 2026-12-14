@@ -520,6 +520,14 @@ register_admin(app, get_db, release_db)
 from flow_api import register_flow, load_index_series_for
 register_flow(app, get_db, release_db, cached_json)
 
+# ─── 热门指数监控 (独立 Blueprint, /monitor) ───
+from monitor.api import register_monitor
+from monitor.engine import engine as monitor_engine
+register_monitor(app, get_db, release_db)
+
 
 if __name__ == "__main__":
-    app.run(host=FLASK_HOST, port=FLASK_PORT, debug=FLASK_DEBUG)
+    try:
+        app.run(host=FLASK_HOST, port=FLASK_PORT, debug=FLASK_DEBUG)
+    finally:
+        monitor_engine.stop()

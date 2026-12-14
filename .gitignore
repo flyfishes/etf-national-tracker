@@ -31,6 +31,7 @@ debug_*.txt
 debug_*.html
 debug_*.py
 _*.py
+!__init__.py
 sina_debug.html
 *.log
 
@@ -41,3 +42,6 @@ ssl-db/
 
 # 运行时缓存 (代理池实测结果)
 .flow_proxy_pool.json
+
+# 运行时文件 (监控进程 PID)
+data/monitor.pid
