@@ -287,6 +287,8 @@
         $('channelUrl').value = row ? row.url : '';
         $('channelMethod').value = row ? row.method : 'POST';
         $('channelHeaders').value = JSON.stringify((row && row.headers) || {}, null, 2);
+        $('channelPayloadTemplate').value = row && row.payload_template
+            ? JSON.stringify(row.payload_template, null, 2) : '';
         $('channelSecret').value = row && row.secret ? row.secret : '';
         $('channelEnabled').checked = row ? !!row.enabled : true;
         openModal('channelModal');
@@ -500,12 +502,27 @@
                 toast('请求头不是合法 JSON', false);
                 return;
             }
+            let payloadTemplate = null;
+            const rawTemplate = $('channelPayloadTemplate').value.trim();
+            if (rawTemplate) {
+                try {
+                    payloadTemplate = JSON.parse(rawTemplate);
+                } catch (err) {
+                    toast('消息体模板不是合法 JSON', false);
+                    return;
+                }
+                if (!payloadTemplate || typeof payloadTemplate !== 'object' || Array.isArray(payloadTemplate)) {
+                    toast('消息体模板必须是 JSON 对象', false);
+                    return;
+                }
+            }
             const channelId = $('channelId').value;
             const body = {
                 name: $('channelName').value.trim(),
                 url: $('channelUrl').value.trim(),
                 method: $('channelMethod').value,
                 headers,
+                payload_template: payloadTemplate,
                 secret: $('channelSecret').value.trim(),
                 enabled: $('channelEnabled').checked,
             };

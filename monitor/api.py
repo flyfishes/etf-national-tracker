@@ -411,6 +411,25 @@ def api_channels():
     return _json({"data": store.list_channels()})
 
 
+def _clean_payload_template(value):
+    """通道消息体模板: 空 -> None(默认 payload), 否则必须为 JSON 对象"""
+    if value is None:
+        return None, None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None, None
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None, "消息体模板不是合法 JSON"
+    if value in (None, {}, ""):
+        return None, None
+    if not isinstance(value, dict):
+        return None, "消息体模板必须是 JSON 对象"
+    return value, None
+
+
 def _channel_payload(data):
     url = (data.get("url") or "").strip()
     if not url.startswith(("http://", "https://")):
@@ -419,12 +438,16 @@ def _channel_payload(data):
     if method not in ("POST", "PUT", "PATCH", "GET"):
         return None, "method 仅支持 POST/PUT/PATCH/GET"
     headers = _clean_headers(data.get("headers") or {})
+    payload_template, err = _clean_payload_template(data.get("payload_template"))
+    if err:
+        return None, err
     return {
         "name": (data.get("name") or "").strip() or "Webhook",
         "url": url,
         "method": method,
         "headers": headers,
         "secret": (data.get("secret") or "").strip() or None,
+        "payload_template": payload_template,
         "enabled": _bool(data.get("enabled"), True),
     }, None
 
@@ -500,7 +523,11 @@ def api_channel_test():
         "detail": {"test": True},
     }
     ok, detail = send_webhook(channel, test_payload)
-    return _json({"ok": ok, "detail": detail}, 200 if ok else 502)
+    body = {"ok": ok, "detail": detail}
+    if not ok:
+        # 失败时把远端状态码/响应片段带进 error, 前端 toast 可直接展示
+        body["error"] = detail
+    return _json(body, 200 if ok else 502)
 
 
 # ─── 告警历史 ────────────────────────────────────────────────

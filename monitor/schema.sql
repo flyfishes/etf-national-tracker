@@ -27,9 +27,13 @@ CREATE TABLE IF NOT EXISTS monitor_channel (
     method      VARCHAR(8) NOT NULL DEFAULT 'POST',
     headers     JSONB NOT NULL DEFAULT '{}'::jsonb,
     secret      VARCHAR(128),
+    payload_template JSONB,
     enabled     BOOLEAN NOT NULL DEFAULT TRUE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 已有库增量字段: 通道自定义消息体模板 (NULL 表示使用默认 payload)
+ALTER TABLE monitor_channel ADD COLUMN IF NOT EXISTS payload_template JSONB;
 
 CREATE TABLE IF NOT EXISTS monitor_alert (
     id            BIGSERIAL PRIMARY KEY,

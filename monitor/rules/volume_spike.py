@@ -1,4 +1,5 @@
-"""成交量突然放大: 最新完成分钟成交量 vs 前 N 分钟均量"""
+"""成交量突然放大: 最新完成分钟成交量 vs 前 N 分钟均量 (过滤集合竞价与开盘初期)"""
+from ..state import is_open_noise_minute
 from .base import Rule, Signal, register
 
 
@@ -6,7 +7,7 @@ from .base import Rule, Signal, register
 class VolumeSpikeRule(Rule):
     type = "volume_spike"
     name = "成交量突然放大"
-    description = "最新分钟成交量超过前 N 分钟均量的指定倍数时告警"
+    description = "最新分钟成交量超过前 N 分钟均量的指定倍数时告警 (过滤集合竞价及开盘后前 5 分钟)"
     param_schema = [
         {"key": "lookback", "label": "基线分钟数", "default": 20, "step": 1},
         {"key": "multiple", "label": "放量倍数", "default": 3, "step": 0.5},
@@ -17,6 +18,9 @@ class VolumeSpikeRule(Rule):
         volume = ctx.tick.get("completed_volume")
         minute = ctx.tick.get("completed_minute")
         if volume is None or minute is None or volume <= 0:
+            return None
+        # 集合竞价 (含盘前) 与开盘后初期波动不视为放量异动
+        if is_open_noise_minute(minute):
             return None
         lookback = max(int(self.num("lookback", 20)), 2)
         multiple = self.num("multiple", 3)

@@ -8,6 +8,7 @@ CST = timezone(timedelta(hours=8))
 WINDOW_MAXLEN = 12000     # 5 秒采样约可覆盖一个交易日
 COMPLETED_MAXLEN = 60     # 保留最近 60 个已完成分钟
 MINUTE_GAP_LIMIT = 2      # 分钟跳变超过该值 (午休/停牌) 不视为连续分钟
+OPEN_NOISE_MINUTES = 5    # 集合竞价 + 开盘后前 N 分钟不纳入量能统计 (开盘波动过滤)
 
 
 def _minute_number(minute):
@@ -17,6 +18,14 @@ def _minute_number(minute):
         return int(hh) * 60 + int(mm)
     except (TypeError, ValueError):
         return None
+
+
+def is_open_noise_minute(minute, open_noise_minutes=OPEN_NOISE_MINUTES):
+    """集合竞价(含盘前)及开盘后前 N 分钟: 不参与放量基线, 也不触发放量告警"""
+    no = _minute_number(minute)
+    if no is None:
+        return False
+    return no < 9 * 60 + 30 + max(int(open_noise_minutes), 0)
 
 
 class IndexState:
@@ -101,7 +110,8 @@ class IndexState:
             continuous = (cur_no is not None and prev_no is not None
                           and 0 < cur_no - prev_no <= MINUTE_GAP_LIMIT)
             if continuous:
-                if prev_vol > 0:
+                # 竞价/开盘初期分钟量能波动大, 不写入基线
+                if prev_vol > 0 and not is_open_noise_minute(self.minute_key):
                     self.completed.append(prev_vol)
                 info["completed_minute"] = self.minute_key
                 info["completed_volume"] = prev_vol
@@ -155,6 +165,8 @@ class IndexState:
         self.completed.clear()
         for minute, volume in volumes:
             if current_minute and minute == current_minute:
+                continue
+            if is_open_noise_minute(minute):
                 continue
             if volume is not None and volume > 0:
                 self.completed.append(float(volume))

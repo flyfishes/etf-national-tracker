@@ -1,5 +1,6 @@
 """Webhook 推送: 通用 JSON POST + 可选 HMAC-SHA256 签名 + 失败退避重试
 
+- 消息体默认直接发送告警 payload, 也可按通道配置 payload_template 模板转换;
 - 推送在独立线程中执行, 不阻塞行情轮询;
 - 全局限流 (默认 10 条/分钟), 超限任务延后执行;
 - 失败重试 3 次, 退避 1 / 5 / 15 分钟, 结果回写 monitor_alert。
@@ -8,6 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -40,6 +42,54 @@ def build_payload(alert):
     return payload
 
 
+_PLACEHOLDER = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+
+
+def _resolve(payload, path):
+    """按点路径从 payload 取值; {{payload}} 返回整个 payload, 缺失返回 None"""
+    if path == "payload":
+        return payload
+    cur = payload
+    for key in path.split("."):
+        if isinstance(cur, dict) and key in cur:
+            cur = cur[key]
+        else:
+            return None
+    return cur
+
+
+def _to_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _render(value, payload):
+    if isinstance(value, dict):
+        return {k: _render(v, payload) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_render(v, payload) for v in value]
+    if not isinstance(value, str):
+        return value
+    whole = _PLACEHOLDER.fullmatch(value)
+    if whole:
+        # 整串仅一个占位符: 对象/数组转 JSON 字符串, 其他标量保留原类型
+        resolved = _resolve(payload, whole.group(1))
+        if isinstance(resolved, (dict, list)):
+            return _to_text(resolved)
+        return resolved
+    return _PLACEHOLDER.sub(lambda m: _to_text(_resolve(payload, m.group(1))), value)
+
+
+def build_message(payload, template=None):
+    """按通道模板生成消息体; 模板为空时保持默认 payload 不变"""
+    if not template:
+        return payload
+    return _render(template, payload)
+
+
 def send_webhook(channel, payload, timeout=8):
     """发送到单个通道, 返回 (ok, 描述)"""
     name = channel.get("name") or channel.get("url") or "webhook"
@@ -50,7 +100,8 @@ def send_webhook(channel, payload, timeout=8):
     headers = dict(channel.get("headers") or {})
     headers.setdefault("Content-Type", "application/json")
     headers.setdefault("User-Agent", "etf-national-tracker-monitor/1.0")
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    message = build_message(payload, channel.get("payload_template"))
+    body = json.dumps(message, ensure_ascii=False).encode("utf-8")
     secret = channel.get("secret")
     if secret:
         digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()

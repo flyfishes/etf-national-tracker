@@ -208,7 +208,8 @@ def list_channels(enabled_only=False):
     conn = _get_db()
     try:
         cur = _cursor(conn)
-        sql = """SELECT id, name, type, url, method, headers, secret, enabled, created_at
+        sql = """SELECT id, name, type, url, method, headers, secret, payload_template,
+                        enabled, created_at
                  FROM monitor_channel"""
         if enabled_only:
             sql += " WHERE enabled = TRUE"
@@ -219,15 +220,19 @@ def list_channels(enabled_only=False):
         _release_db(conn)
 
 
-def create_channel(name, url, method="POST", headers=None, secret=None, enabled=True):
+def create_channel(name, url, method="POST", headers=None, secret=None, enabled=True,
+                   payload_template=None):
     conn = _get_db()
     try:
         cur = _cursor(conn)
+        template = psycopg2.extras.Json(payload_template) if payload_template else None
         cur.execute("""
-            INSERT INTO monitor_channel (name, url, method, headers, secret, enabled)
-            VALUES (%s, %s, %s, %s::jsonb, %s, %s)
-            RETURNING id, name, type, url, method, headers, secret, enabled, created_at
-        """, (name, url, method, psycopg2.extras.Json(headers or {}), secret, enabled))
+            INSERT INTO monitor_channel
+                (name, url, method, headers, secret, payload_template, enabled)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s)
+            RETURNING id, name, type, url, method, headers, secret, payload_template,
+                      enabled, created_at
+        """, (name, url, method, psycopg2.extras.Json(headers or {}), secret, template, enabled))
         row = dict(cur.fetchone())
         conn.commit()
         return row
@@ -239,7 +244,7 @@ def create_channel(name, url, method="POST", headers=None, secret=None, enabled=
 
 
 def update_channel(channel_id, fields):
-    allowed = ("name", "url", "method", "headers", "secret", "enabled")
+    allowed = ("name", "url", "method", "headers", "secret", "payload_template", "enabled")
     sets = []
     values = []
     for key in allowed:
@@ -248,6 +253,9 @@ def update_channel(channel_id, fields):
         if key == "headers":
             sets.append("headers = %s::jsonb")
             values.append(psycopg2.extras.Json(fields[key] or {}))
+        elif key == "payload_template":
+            sets.append("payload_template = %s::jsonb")
+            values.append(psycopg2.extras.Json(fields[key]) if fields[key] else None)
         else:
             sets.append(f"{key} = %s")
             values.append(fields[key])
@@ -258,7 +266,8 @@ def update_channel(channel_id, fields):
         cur = _cursor(conn)
         cur.execute(
             f"UPDATE monitor_channel SET {', '.join(sets)} WHERE id = %s "
-            "RETURNING id, name, type, url, method, headers, secret, enabled, created_at",
+            "RETURNING id, name, type, url, method, headers, secret, payload_template, "
+            "enabled, created_at",
             values + [channel_id])
         row = cur.fetchone()
         conn.commit()
