@@ -404,7 +404,7 @@ PROXY_SOURCE_URLS = (
 )
 PROXY_TEST_TIMEOUT = 6      # 单个代理实测超时
 PROXY_CACHE_FILE = os.path.join(PROJECT_ROOT, ".flow_proxy_pool.json")
-PROXY_CACHE_AGE = 4 * 3600  # 实测结果 4 小时内复用 (同 proxy_manager 的文件时效)
+PROXY_CACHE_AGE = 12 * 3600  # 实测结果默认 12 小时内复用, 可用 FLOW_PROXY_CACHE_HOURS 覆盖
 PROXY_TARGETS = {
     "em": {
         "url": EM_QUOTE_URL.format(scheme="https", page=1).replace("pz=100", "pz=1"),
@@ -487,26 +487,49 @@ def _proxy_probe(p):
     return {"url": p, "caps": caps} if caps else None
 
 
-def _refresh_proxy_pool(force=False):
+def _proxy_cache_ttl():
+    """代理池缓存有效期(秒): 环境变量 FLOW_PROXY_CACHE_HOURS, 非法值回退 PROXY_CACHE_AGE"""
+    raw = os.environ.get("FLOW_PROXY_CACHE_HOURS", "").strip()
+    if raw:
+        try:
+            hours = float(raw)
+            if hours > 0:
+                return hours * 3600
+        except ValueError:
+            pass
+    return PROXY_CACHE_AGE
+
+
+def _refresh_proxy_pool(force=False, ttl=None):
     """实时拉取最新免费代理并实测 (参考 proxy_manager.py 的加载+校验逻辑)
 
     FLOW_PROXY_AUTO=0 可关闭; FLOW_PROXY_SAMPLE 抽样数(默认 200);
     FLOW_PROXY_MAX 每目标保留数(默认 10); FLOW_PROXY_WORKERS 并发(默认 40)。
-    实测结果写 PROXY_CACHE_FILE 缓存 4 小时, FLOW_PROXY_REFRESH=1 强制刷新。
+    实测结果写 PROXY_CACHE_FILE 缓存 12 小时 (FLOW_PROXY_CACHE_HOURS 可调, ttl 参数可覆盖),
+    缓存过期自动重新拉取; FLOW_PROXY_REFRESH=1 强制刷新。
     """
     global _proxy_pool, _proxy_pool_logged
     if _proxy_pool:
         return _proxy_pool
     if os.environ.get("FLOW_PROXY_REFRESH", "") in ("1", "true", "yes"):
         force = True
+    ttl = _proxy_cache_ttl() if ttl is None else ttl
     cached, ts = _proxy_cache_load()
-    if cached and not force:
+    age = (time.time() - ts) if ts else None
+    fresh = bool(cached) and age is not None and age < ttl
+    if cached and fresh and not force:
         _proxy_pool = cached
         if not _proxy_pool_logged:
-            log("代理池: 复用缓存 %d 只 (%.1f 小时前实测)"
-                % (len(cached), (time.time() - ts) / 3600.0))
+            log("代理池: 复用缓存 %d 只 (%.1f 小时前实测, 有效期 %.1f 小时)"
+                % (len(cached), age / 3600.0, ttl / 3600.0))
             _proxy_pool_logged = True
         return _proxy_pool
+    if cached and not fresh and not force:
+        if os.environ.get("FLOW_PROXY_AUTO", "1") not in ("1", "true", "yes"):
+            _proxy_pool = cached
+            return _proxy_pool
+        log("代理池: 缓存已过期 (%.1f 小时前实测, 有效期 %.1f 小时), 重新拉取"
+            % ((age or 0) / 3600.0, ttl / 3600.0))
     if os.environ.get("FLOW_PROXY_AUTO", "1") not in ("1", "true", "yes"):
         _proxy_pool = cached
         return _proxy_pool

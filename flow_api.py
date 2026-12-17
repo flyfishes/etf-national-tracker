@@ -497,6 +497,10 @@ QQ_KLINE_URL = ("https://ifzq.gtimg.cn/appstock/app/fqkline/get"
                 "?param=%s,day,,,%d,qfq")
 XQ_HOME_URL = "https://xueqiu.com/"
 XQ_KLINE_URL = "https://stock.xueqiu.com/v5/stock/chart/kline.json"
+EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+# 东方财富全A (代码 800000, 东财行情 secid=47.800000) — 资金流趋势/份额走势叠加基准
+ALL_A_SYMBOL = "em:47.800000"
+ALL_A_NAME = "东方财富全A"
 _INDEX_CACHE = {}
 _INDEX_CACHE_TTL = 3600
 _INDEX_FAIL_TTL = 600      # 取数失败缓存, 避免接口被拖慢
@@ -570,6 +574,27 @@ def _fetch_xq_series(symbol, count=800):
     return out
 
 
+def _fetch_em_series(secid, lmt=10000):
+    """东方财富 kline 日线: 每行 "日期,开盘,收盘,最高,最低,量,额,振幅,涨跌幅,涨跌额,换手\""""
+    r = _HTTP.get(EM_KLINE_URL, timeout=8, headers={
+        "User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"},
+        params={
+            "secid": secid, "klt": "101", "fqt": "1", "beg": "0",
+            "end": "20500101", "lmt": str(lmt),
+            "fields1": "f1,f2,f3,f4,f5,f6",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        })
+    data = (r.json() or {}).get("data") or {}
+    out = []
+    for line in data.get("klines") or []:
+        parts = line.split(",")
+        try:
+            out.append({"date": parts[0], "value": float(parts[2])})
+        except (IndexError, TypeError, ValueError):
+            continue
+    return out
+
+
 def _load_index_series(symbol):
     """按符号取日线 (带缓存); 新浪停更或缺失时回退腾讯"""
     hit = _INDEX_CACHE.get(symbol)
@@ -583,6 +608,8 @@ def _load_index_series(symbol):
             series = _fetch_xq_series(symbol[3:])
         elif symbol.startswith("qq:"):
             series = _fetch_qq_series(symbol[3:])
+        elif symbol.startswith("em:"):
+            series = _fetch_em_series(symbol[3:])
         else:
             series = _fetch_sina_series(symbol)
             stale = (date.today() - timedelta(days=_INDEX_STALE_DAYS)).isoformat()
@@ -592,6 +619,19 @@ def _load_index_series(symbol):
         series = None
     _INDEX_CACHE[symbol] = (time.time(), series or None)
     return series or None
+
+
+def _all_a_series(cutoff=None):
+    """东方财富全A (800000) 日线; 按 cutoff 截断, 取数失败返回 None"""
+    series = _load_index_series(ALL_A_SYMBOL)
+    if not series:
+        return None
+    if cutoff:
+        c = cutoff.isoformat()
+        series = [p for p in series if p["date"] >= c]
+    if not series:
+        return None
+    return {"name": ALL_A_NAME, "symbol": "800000", "series": series}
 
 
 def _index_by_name(benchmark_name):
@@ -875,13 +915,20 @@ def api_trend():
                 "cum": cum,
                 "count": int(n),
             })
-        return _cached_json({
+        payload = {
             "days": days,
             "category": category or "",
             "share_date": share_date.isoformat(),
             "quote_date": quote_date.isoformat() if quote_date else None,
             "series": series,
-        })
+        }
+        # 叠加东方财富全A指数价格走势, 无取数结果时不返回
+        idx = _all_a_series(cutoff)
+        if idx:
+            payload["index_name"] = idx["name"]
+            payload["index_symbol"] = idx["symbol"]
+            payload["index_series"] = idx["series"]
+        return _cached_json(payload)
     finally:
         _release_db(conn)
 
@@ -1063,7 +1110,8 @@ def api_etf_detail(code):
                 "coverage_days": len(shares),
             }
 
-        return _cached_json({
+        idx = _all_a_series(cutoff)
+        payload = {
             "info": {
                 "ts_code": info[0], "name": info[1], "exchange": info[2] or "",
                 "fund_type": info[3] or "", "is_t0": bool(info[4]),
@@ -1080,7 +1128,13 @@ def api_etf_detail(code):
             "quotes": quotes,
             "range_stats": range_stats,
             "benchmark": benchmark,
-        })
+        }
+        # 份额走势叠加东方财富全A指数价格, 无取数结果时不返回
+        if idx:
+            payload["index_name"] = idx["name"]
+            payload["index_symbol"] = idx["symbol"]
+            payload["index_series"] = idx["series"]
+        return _cached_json(payload)
     finally:
         _release_db(conn)
 

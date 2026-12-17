@@ -97,15 +97,111 @@
         charts[key].setOption(option);
     }
 
-    function lineOption(dates, values, name, color) {
+    // 指数叠加: 按主图日期对齐收盘价, 并按指数相邻交易日涨跌生成红/绿标记 (涨红跌绿)
+    function indexOverlay(dates, indexSeries, indexName, yAxisIndex) {
+        const idxMap = {};
+        const dotMap = {};
+        let prev = null;
+        (indexSeries || []).forEach(p => {
+            if (p.value == null) return;
+            idxMap[p.date] = p.value;
+            if (prev != null && p.value !== prev) {
+                dotMap[p.date] = {
+                    value: p.value,
+                    itemStyle: { color: p.value > prev ? '#ef4444' : '#22c55e' },
+                };
+            }
+            prev = p.value;
+        });
+        const values = dates.map(d => idxMap[d] == null ? null : idxMap[d]);
+        if (!values.some(v => v != null)) return null;
+        const label = indexName || '东方财富全A';
+        const dots = dates.map(d => dotMap[d] || null);
         return {
-            grid: { left: 58, right: 20, top: 24, bottom: 34 },
+            name: label,
+            series: [
+                {
+                    name: label,
+                    type: 'line',
+                    yAxisIndex: yAxisIndex,
+                    data: values,
+                    showSymbol: false,
+                    connectNulls: true,
+                    lineStyle: { width: 1.6, color: '#e6b566' },
+                    itemStyle: { color: '#e6b566' },
+                },
+                {
+                    name: '涨跌',
+                    type: 'scatter',
+                    yAxisIndex: yAxisIndex,
+                    data: dots,
+                    symbolSize: 6,
+                    z: 6,
+                },
+            ],
+        };
+    }
+
+    // tooltip 公共格式化: 跳过涨跌散点系列, 指数按点位/其余按各自单位格式化
+    function axisTooltipFormatter(indexName, fmtOther) {
+        return params => {
+            if (!params || !params.length) return '';
+            const lines = [params[0].axisValue];
+            params.forEach(p => {
+                if (p.seriesName === '涨跌' || p.value == null) return;
+                const v = indexName && p.seriesName === indexName
+                    ? Number(p.value).toFixed(2)
+                    : fmtOther(p.value);
+                lines.push(p.marker + p.seriesName + ': ' + v);
+            });
+            return lines.join('<br/>');
+        };
+    }
+
+    function lineOption(dates, values, name, color, indexSeries, indexName) {
+        const overlay = indexOverlay(dates, indexSeries, indexName, 1);
+        const idxName = overlay ? overlay.name : null;
+        const series = [{
+            name: name,
+            type: 'line',
+            data: values,
+            showSymbol: false,
+            lineStyle: { width: 2, color: color },
+            areaStyle: {
+                color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                    { offset: 0, color: 'rgba(79,140,255,0.28)' },
+                    { offset: 1, color: 'rgba(79,140,255,0)' },
+                ]),
+            },
+        }];
+        const yAxis = [{
+            type: 'value',
+            scale: true,
+            splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+            axisLabel: { color: '#5d6c82', fontSize: 10, formatter: v => fmtShare(v) },
+        }];
+        if (overlay) {
+            yAxis.push({
+                type: 'value',
+                scale: true,
+                splitLine: { show: false },
+                axisLabel: { color: '#a08a5a', fontSize: 10, formatter: v => v.toFixed(0) },
+            });
+            overlay.series.forEach(s => series.push(s));
+        }
+        return {
+            grid: { left: 58, right: overlay ? 56 : 20, top: overlay ? 32 : 24, bottom: 34 },
+            legend: overlay ? {
+                data: [name, idxName],
+                textStyle: { color: '#8fa0b8', fontSize: 11 },
+                top: 0, right: 8,
+            } : { show: false },
             tooltip: {
                 trigger: 'axis',
                 backgroundColor: 'rgba(15,22,34,0.95)',
                 borderColor: 'rgba(255,255,255,0.1)',
                 textStyle: { color: '#e8eef8', fontSize: 12 },
-                valueFormatter: v => fmtShare(v) + '份',
+                formatter: axisTooltipFormatter(idxName, v => fmtShare(v) + '份'),
             },
             xAxis: {
                 type: 'category',
@@ -113,25 +209,8 @@
                 axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
                 axisLabel: { color: '#5d6c82', fontSize: 10 },
             },
-            yAxis: {
-                type: 'value',
-                scale: true,
-                splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
-                axisLabel: { color: '#5d6c82', fontSize: 10, formatter: v => fmtShare(v) },
-            },
-            series: [{
-                name: name,
-                type: 'line',
-                data: values,
-                showSymbol: false,
-                lineStyle: { width: 2, color: color },
-                areaStyle: {
-                    color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                        { offset: 0, color: 'rgba(79,140,255,0.28)' },
-                        { offset: 1, color: 'rgba(79,140,255,0)' },
-                    ]),
-                },
-            }],
+            yAxis: yAxis,
+            series: series,
         };
     }
 
@@ -211,11 +290,56 @@
         return fmtMoney(v);
     }
 
-    function trendOption(dates, flows, cums) {
+    function trendOption(dates, flows, cums, indexSeries, indexName) {
+        const overlay = indexOverlay(dates, indexSeries, indexName, 2);
+        const idxName = overlay ? overlay.name : null;
+        const yAxis = [
+            {
+                type: 'value',
+                splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+                axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
+            },
+            {
+                type: 'value',
+                splitLine: { show: false },
+                axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
+            },
+        ];
+        const series = [
+            {
+                name: '每日净流入',
+                type: 'bar',
+                barMaxWidth: 12,
+                data: flows.map(v => ({
+                    value: v,
+                    itemStyle: { color: v >= 0 ? '#ff5d5d' : '#22c58b' },
+                })),
+            },
+            {
+                name: '累计净流入',
+                type: 'line',
+                yAxisIndex: 1,
+                data: cums,
+                showSymbol: false,
+                lineStyle: { width: 2, color: '#4f8cff' },
+                itemStyle: { color: '#4f8cff' },
+            },
+        ];
+        const legendData = ['每日净流入', '累计净流入'];
+        if (overlay) {
+            yAxis.push({
+                type: 'value',
+                scale: true,
+                splitLine: { show: false },
+                axisLabel: { color: '#a08a5a', fontSize: 10, formatter: v => v.toFixed(0) },
+            });
+            overlay.series.forEach(s => series.push(s));
+            legendData.push(idxName);
+        }
         return {
-            grid: { left: 64, right: 64, top: 38, bottom: 34 },
+            grid: { left: 64, right: overlay ? 104 : 64, top: 38, bottom: 34 },
             legend: {
-                data: ['每日净流入', '累计净流入'],
+                data: legendData,
                 textStyle: { color: '#8fa0b8', fontSize: 11 },
                 top: 0, right: 8,
             },
@@ -224,7 +348,7 @@
                 backgroundColor: 'rgba(15,22,34,0.95)',
                 borderColor: 'rgba(255,255,255,0.1)',
                 textStyle: { color: '#e8eef8', fontSize: 12 },
-                valueFormatter: v => fmtMoney(v) + '元',
+                formatter: axisTooltipFormatter(idxName, v => fmtMoney(v) + '元'),
             },
             xAxis: {
                 type: 'category',
@@ -232,38 +356,8 @@
                 axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
                 axisLabel: { color: '#5d6c82', fontSize: 10 },
             },
-            yAxis: [
-                {
-                    type: 'value',
-                    splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
-                    axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
-                },
-                {
-                    type: 'value',
-                    splitLine: { show: false },
-                    axisLabel: { color: '#5d6c82', fontSize: 10, formatter: axisMoney },
-                },
-            ],
-            series: [
-                {
-                    name: '每日净流入',
-                    type: 'bar',
-                    barMaxWidth: 12,
-                    data: flows.map(v => ({
-                        value: v,
-                        itemStyle: { color: v >= 0 ? '#ff5d5d' : '#22c58b' },
-                    })),
-                },
-                {
-                    name: '累计净流入',
-                    type: 'line',
-                    yAxisIndex: 1,
-                    data: cums,
-                    showSymbol: false,
-                    lineStyle: { width: 2, color: '#4f8cff' },
-                    itemStyle: { color: '#4f8cff' },
-                },
-            ],
+            yAxis: yAxis,
+            series: series,
         };
     }
 
@@ -504,7 +598,9 @@
         renderChart('trend', 'trendChart', trendOption(
             data.series.map(p => p.date),
             data.series.map(p => p.flow),
-            data.series.map(p => p.cum)
+            data.series.map(p => p.cum),
+            data.index_series,
+            data.index_name || null
         ));
     }
 
@@ -734,7 +830,9 @@
                 data.shares.map(p => p.date),
                 data.shares.map(p => p.value),
                 info.name,
-                '#7c5cff'
+                '#7c5cff',
+                data.index_series,
+                data.index_name || null
             ));
         } else {
             const el = document.getElementById('detailChart');
