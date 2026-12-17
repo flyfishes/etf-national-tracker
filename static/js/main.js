@@ -7,7 +7,7 @@
     let chartInstance = null;
     let tableData = [];
     let currentSort = { key: 'nt_hold_ratio', dir: 'desc' };
-    let currentDays = 365;
+    let currentDays = 90;
 
     // 走势图对比 ETF: 由表格左侧多选框决定, 最多 5 只
     const MAX_CHART_ETFS = 5;
@@ -39,7 +39,7 @@
     // ─── Init ───
     document.addEventListener('DOMContentLoaded', () => {
         initChart();
-        loadChartData(365);
+        loadChartData(90);
         loadTableData();
         initTimeSelector();
         initTableSort();

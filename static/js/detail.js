@@ -14,7 +14,7 @@
         document.title = `${tsCode} — ETF 详情`;
         document.getElementById('etfCode').textContent = tsCode;
         initChart();
-        loadData(365);
+        loadData(90);
         initTimeSelector();
     });
 
