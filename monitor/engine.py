@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ from config import (MONITOR_ALERT_RATE_LIMIT, MONITOR_PID_FILE,
 from . import feed, store
 from .notifier import Notifier, build_payload
 from .rules import get_rule_class
-from .state import IndexState
+from .state import IndexState, sample_spark
 
 logger = logging.getLogger("monitor.engine")
 
@@ -230,18 +231,21 @@ class MonitorEngine:
                 state = self.states[index["code"]] = IndexState()
             tick = state.update(quote, now)
 
-            # 当日首次: 用分钟K回填量能基线 (失败则 60 秒后重试)
+            # 当日首次: 用分钟K回填量能基线与分时图底色 (失败则 60 秒后重试)
             if state.seeded_day != quote.get("date") and now - state.seed_attempted_at > 60:
                 state.seed_attempted_at = now
-                volumes = feed.fetch_minute_volumes(index["symbol"])
-                if volumes:
+                bars = feed.fetch_minute_bars(index["symbol"])
+                day_bars = [b for b in bars if b.get("date") == quote.get("date")]
+                if day_bars:
+                    volumes = [(b["minute"], b["volume"]) for b in day_bars]
                     current_minute = quote.get("minute")
                     current_volume = None
-                    if volumes and volumes[-1][0] == current_minute:
+                    if volumes[-1][0] == current_minute:
                         current_volume = volumes[-1][1]
                     state.seed_minutes(volumes, current_minute=current_minute,
                                        current_volume=current_volume,
                                        cumulative_volume=quote.get("volume"))
+                    state.seed_spark([b["close"] for b in day_bars])
                     state.seeded_day = quote.get("date")
 
             self.latest[index["code"]] = {
@@ -351,10 +355,28 @@ class MonitorEngine:
         quotes = feed.fetch_quotes(symbols)
         now_dt = datetime.now(CST)
         today = now_dt.date().isoformat()
+
+        # 并发拉取各指数分钟K, 用于回填分时图 (刷新/重启后不使用内存采样窗口时也有走势)
+        enabled = [item for item in self.indices if item.get("enabled") and item.get("symbol")]
+        bars_by_code = {}
+        if enabled:
+            with ThreadPoolExecutor(max_workers=min(6, len(enabled))) as pool:
+                futures = {
+                    pool.submit(feed.fetch_minute_bars, item["symbol"]): item["code"]
+                    for item in enabled
+                }
+                for future, code in futures.items():
+                    try:
+                        bars_by_code[code] = future.result()
+                    except Exception:
+                        bars_by_code[code] = []
+
         for index in self.indices:
             quote = quotes.get(index["symbol"])
             if not quote:
                 continue
+            bars = bars_by_code.get(index["code"]) or []
+            closes = [b["close"] for b in bars if b.get("date") == quote.get("date")]
             self.latest[index["code"]] = {
                 "code": index["code"], "name": index["name"], "symbol": index["symbol"],
                 "source": quote.get("source"), "price": quote.get("price"),
@@ -369,7 +391,7 @@ class MonitorEngine:
                 "day_high": quote.get("high"), "day_low": quote.get("low"),
                 "minute_volume": None,
                 "updated_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
-                "spark": [],
+                "spark": sample_spark(closes),
             }
         return self.snapshot()
 

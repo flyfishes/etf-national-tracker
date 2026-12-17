@@ -7,6 +7,7 @@
 - notifier.build_payload 结构
 - Webhook 推送: 按通道配置 (默认/模板/请求头/签名/失败) 实际发送到本地回环服务
 - 集成推送: 读取数据库已启用的 Webhook 通道, 真实推送到远端地址
+- 分时图回填: 分钟K收盘价生成 spark, 刷新/非交易时段重启后仍有走势
 
 运行: python -m unittest discover -s tests -v
 """
@@ -21,14 +22,17 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from monitor import feed
+from monitor.engine import MonitorEngine
 from monitor.notifier import Notifier, build_message, build_payload, send_webhook
 from monitor.rules.day_extreme import DayExtremeRule
 from monitor.rules.price_jump import PriceJumpRule
 from monitor.rules.volume_spike import VolumeSpikeRule
-from monitor.state import IndexState
+from monitor.state import IndexState, sample_spark
 
 
 def make_ctx(prices, price, tick=None, name="沪深300"):
@@ -160,6 +164,41 @@ class OpenNoiseStateTest(unittest.TestCase):
             ("09:35", 100.0), ("09:36", 200.0), ("10:00", 300.0),
         ])
         self.assertEqual(list(state.completed), [100.0, 200.0, 300.0])
+
+
+class SparkFallbackTest(unittest.TestCase):
+    """分时图底色回填: 分钟K收盘价 + 实时采样"""
+
+    def test_seed_spark_merges_live_window(self):
+        state = IndexState()
+        state.seed_spark([10.0, 11.0])
+        state.window = deque([(1000.0, 12.0), (1005.0, 13.0)])
+        self.assertEqual(state.spark(), [10.0, 11.0, 12.0, 13.0])
+        self.assertEqual(state.spark(points=2), [10.0, 12.0, 13.0])
+
+    def test_sample_spark(self):
+        self.assertEqual(sample_spark([]), [])
+        self.assertEqual(sample_spark([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0])
+
+    def test_fetch_once_fills_spark_from_minute_bars(self):
+        eng = MonitorEngine()
+        eng.indices = [{"code": "000300", "name": "沪深300",
+                        "symbol": "sh000300", "enabled": True}]
+        quotes = {"sh000300": {"date": "2026-12-15", "price": 4000.0,
+                               "prev_close": 3990.0, "open": 3995.0,
+                               "high": 4010.0, "low": 3980.0, "volume": 1000.0,
+                               "amount": 1e8, "change": 10.0, "pct": 0.25,
+                               "minute": "15:00", "source": "tencent",
+                               "quote_time": "2026-12-15 15:00:00"}}
+        bars = [
+            {"date": "2026-12-15", "minute": "09:31", "close": 3980.0, "volume": 100.0},
+            {"date": "2026-12-15", "minute": "15:00", "close": 3990.0, "volume": 200.0},
+            {"date": "2026-12-14", "minute": "15:00", "close": 3900.0, "volume": 50.0},
+        ]
+        with mock.patch.object(feed, "fetch_quotes", return_value=quotes), \
+                mock.patch.object(feed, "fetch_minute_bars", return_value=bars):
+            items = eng.fetch_once()
+        self.assertEqual(items[0]["spark"], [3980.0, 3990.0])
 
 
 class DayExtremeTest(unittest.TestCase):

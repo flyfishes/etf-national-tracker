@@ -166,8 +166,8 @@ def _fetch_sina_quotes(syms, timeout):
     return out
 
 
-def fetch_minute_volumes(symbol, count=60, timeout=6):
-    """腾讯 1 分钟K 成交量 [(minute, volume)], 用于回填量能基线; 失败返回 []"""
+def fetch_minute_bars(symbol, count=240, timeout=6):
+    """腾讯 1 分钟K: [{date, minute, close, volume}], 失败返回 []"""
     try:
         resp = _HTTP.get(QQ_MINUTE_URL % (symbol, count), headers=QQ_HEADERS, timeout=timeout)
         resp.raise_for_status()
@@ -177,14 +177,27 @@ def fetch_minute_volumes(symbol, count=60, timeout=6):
         for row in rows:
             try:
                 raw = str(row[0])
-                minute = f"{raw[8:10]}:{raw[10:12]}" if len(raw) >= 12 else str(row[0])
-                volume = _f(row[5])
-                if volume is None:
+                if len(raw) < 12:
                     continue
-                out.append((minute, volume))
+                close = _f(row[2])
+                if close is None:
+                    continue
+                volume = _f(row[5], 0.0) or 0.0
+                out.append({
+                    "date": f"{raw[0:4]}-{raw[4:6]}-{raw[6:8]}",
+                    "minute": f"{raw[8:10]}:{raw[10:12]}",
+                    "close": close,
+                    "volume": volume,
+                })
             except (IndexError, TypeError, ValueError):
                 continue
         return out
     except Exception as exc:
         logger.warning("[feed] 分钟K获取失败 %s: %s", symbol, exc)
         return []
+
+
+def fetch_minute_volumes(symbol, count=60, timeout=6):
+    """腾讯 1 分钟K 成交量 [(minute, volume)], 用于回填量能基线; 失败返回 []"""
+    return [(bar["minute"], bar["volume"])
+            for bar in fetch_minute_bars(symbol, count=count, timeout=timeout)]

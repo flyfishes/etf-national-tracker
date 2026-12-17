@@ -98,6 +98,25 @@
         const alignedVolume = allDates.map(d => volMap[d] == null ? null : volMap[d]);
         const alignedIndex = allDates.map(d => idxMap[d] == null ? null : idxMap[d]);
 
+        // 收盘价日涨跌标记: 相对前一交易日涨为红点, 跌为绿点
+        const priceDots = [];
+        let prevClose = null;
+        alignedPrices.forEach((v) => {
+            if (v == null) {
+                priceDots.push(null);
+                return;
+            }
+            if (prevClose != null && prevClose !== 0 && v !== prevClose) {
+                priceDots.push({
+                    value: v,
+                    itemStyle: { color: v > prevClose ? '#ef4444' : '#22c55e' },
+                });
+            } else {
+                priceDots.push(null);
+            }
+            prevClose = v;
+        });
+
         // 上图: 价格 / 对应指数 / 份额; 下图: 成交量
         const volumeAxisIndex = hasIndex ? 3 : 2;
 
@@ -151,6 +170,14 @@
                 itemStyle: { color: '#06b6d4' },
                 z: 10,
             },
+            {
+                name: '涨跌',
+                type: 'scatter', xAxisIndex: 0, yAxisIndex: 0,
+                data: priceDots, symbol: 'circle', symbolSize: 6,
+                itemStyle: { color: '#94a3b8' },
+                z: 12,
+                tooltip: { show: false },
+            },
         ];
         if (hasIndex) {
             series.push({
@@ -197,7 +224,7 @@
                     if (!params || !params.length) return '';
                     let html = params[0].axisValue + '<br>';
                     params.forEach(p => {
-                        if (p.value == null) return;
+                        if (p.value == null || p.seriesName === '涨跌') return;
                         let v;
                         if (p.seriesName === '成交量') v = fmtVolume(p.value);
                         else if (p.seriesName === '总份额(亿份)') v = p.value + ' 亿份';

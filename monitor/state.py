@@ -28,6 +28,17 @@ def is_open_noise_minute(minute, open_noise_minutes=OPEN_NOISE_MINUTES):
     return no < 9 * 60 + 30 + max(int(open_noise_minutes), 0)
 
 
+def sample_spark(values, points=120):
+    """把价格序列等距抽样为不超过 points 个点"""
+    if not values:
+        return []
+    step = max(1, len(values) // points)
+    sampled = list(values)[::step]
+    if sampled[-1] != values[-1]:
+        sampled.append(values[-1])
+    return [round(float(v), 3) for v in sampled]
+
+
 class IndexState:
     def __init__(self):
         self.reset_day(None)
@@ -35,6 +46,7 @@ class IndexState:
     def reset_day(self, day):
         self.day = day
         self.window = deque(maxlen=WINDOW_MAXLEN)   # [(ts, price)]
+        self.spark_seed = []                         # 分钟K收盘价序列 (分时图回填)
         self.day_high = None
         self.day_low = None
         self.prev_close = None
@@ -143,16 +155,17 @@ class IndexState:
             return None
         return sum(hist) / len(hist)
 
+    def seed_spark(self, prices):
+        """用分钟K收盘价回填分时图底图 (不参与规则判定)"""
+        self.spark_seed = [float(p) for p in prices if p is not None]
+
     def spark(self, points=120):
-        """价格迷你走势 (抽样)"""
-        n = len(self.window)
-        if not n:
+        """价格迷你走势 (分钟K底色 + 实时采样, 抽样)"""
+        live = [p for _, p in self.window]
+        values = list(self.spark_seed) + live
+        if not values:
             return []
-        step = max(1, n // points)
-        values = [p for _, p in list(self.window)[::step]]
-        if values[-1] != self.window[-1][1]:
-            values.append(self.window[-1][1])
-        return [round(v, 3) for v in values]
+        return sample_spark(values, points)
 
     def seed_minutes(self, volumes, current_minute=None, current_volume=None,
                      cumulative_volume=None):
